@@ -222,6 +222,14 @@ amendment).
         A tree that activates the adapter from inactive raises nothing, as upstream raises no
         focus there: it's the answer to the client's own first ask (`WM_GETOBJECT`), which reads
         the menu anyway.
+    - **Once per open** (`src/context.rs`, `Context::opens` and `Context::closes`): the context
+      keeps the ids whose opened event was raised and whose closed one wasn't. Every opened event
+      above waits for `opens`, so a node opens once until it closes. A closed event is raised as
+      before and `closes` forgets the id: a menu read before the adapter was active (no opened
+      event, see the placeholder above) still closes. A removed node is forgotten as open even if
+      a client no longer sees it, since its id may come back. Spike run 45518426068 (G1, real Windows)
+      heard MenuOpened and ToolTipOpened twice at every reopen of a kept popup window, and once
+      at a first open.
     - **Limit:** like upstream's dialogs, the filter is asked of the node alone. A menu under a
       hidden node would raise the pair as it's added and removed. DISM Pro's menus are their
       popup window's only child, never under a hidden node.

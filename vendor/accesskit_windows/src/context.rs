@@ -5,7 +5,7 @@
 
 use accesskit::{ActionHandler, ActionRequest, Point};
 use accesskit_consumer::{FullNodeId, Tree};
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 use std::fmt::{Debug, Formatter};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, atomic::AtomicBool};
 use windows::core::ComObject;
@@ -43,6 +43,9 @@ pub(crate) struct Context {
     pub(crate) action_handler: Arc<dyn ActionHandlerNoMut + Send + Sync>,
     pub(crate) is_placeholder: AtomicBool,
     platform_nodes: Mutex<HashMap<FullNodeId, ComObject<PlatformNode>>>,
+    // dpro: the menus and tooltips whose opened event was raised and whose closed event wasn't
+    // yet (PATCHES.md, 12 and 13).
+    open: Mutex<HashSet<FullNodeId>>,
 }
 
 impl Debug for Context {
@@ -69,7 +72,22 @@ impl Context {
             action_handler,
             is_placeholder: AtomicBool::new(is_placeholder),
             platform_nodes: Mutex::new(HashMap::new()),
+            open: Mutex::new(HashSet::new()),
         })
+    }
+
+    // dpro: one opened event per menu or tooltip until it closes (PATCHES.md, 12 and 13). Spike
+    // run 45518426068 heard MenuOpened and ToolTipOpened twice at every reopen of a kept popup
+    // window.
+    /// Whether `id`'s opened event is due: it isn't open yet, and now is.
+    pub(crate) fn opens(&self, id: FullNodeId) -> bool {
+        self.open.lock().unwrap().insert(id)
+    }
+
+    /// `id` closed (its closed event is raised either way: a menu a client read before the
+    /// adapter was active was never opened here, and still closes).
+    pub(crate) fn closes(&self, id: FullNodeId) {
+        self.open.lock().unwrap().remove(&id);
     }
 
     pub(crate) fn read_tree(&self) -> RwLockReadGuard<'_, Tree> {

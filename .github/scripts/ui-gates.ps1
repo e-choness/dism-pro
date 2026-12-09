@@ -2063,6 +2063,42 @@ public static class FileDialogGateWin32 {
     public static extern bool IsWindowEnabled(IntPtr hwnd);
 }
 '@
+# What UIA sees of a window, for a report: its descendants' count and the first 24 as type "name" #id.
+function Format-UiaView($Element) {
+    try {
+        $all = @($Element.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition))
+        $seen = @($all | Select-Object -First 24 | ForEach-Object { '{0} "{1}" #{2}' -f $_.Current.ControlType.ProgrammaticName.Replace('ControlType.', ''), $_.Current.Name, $_.Current.AutomationId })
+        "$($all.Count) descendants: $($seen -join '; ')"
+    } catch { "UIA's view failed: $($_.Exception.Message)" }
+}
+# Cancels a system file dialog as its Cancel button does: Invoke on that button when UIA shows it
+# within 3 s (AutomationId 2, else a Button named Cancel), else WM_COMMAND IDCANCEL posted to the
+# dialog's window, which is what the button sends. Spike run 45518426068: the runner's UIA showed no
+# Cancel button for 5 s, so how the cancel went is reported, and the gates read the probe's answer.
+# Returns @{ How = 'Invoke' or 'IDCANCEL'; Sent = a stopwatch started as the cancel was sent }.
+function Invoke-DialogCancel($Dialog, [IntPtr] $Hwnd) {
+    $cancelId = [Windows.Automation.AndCondition]::new(
+        [Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, $types::Button),
+        [Windows.Automation.PropertyCondition]::new($ae::AutomationIdProperty, '2'))
+    $script:dialogCancel = $null
+    $null = Wait-Until {
+        try {
+            $script:dialogCancel = $Dialog.FindFirst([Windows.Automation.TreeScope]::Descendants, $cancelId)
+            if ($null -eq $script:dialogCancel) { $script:dialogCancel = Find-First $Dialog $types::Button 'Cancel' }
+        } catch { $script:dialogCancel = $null }
+        $null -ne $script:dialogCancel
+    } 3000
+    if ($null -ne $script:dialogCancel) {
+        try {
+            $sent = [Diagnostics.Stopwatch]::StartNew()
+            (Get-Pattern $script:dialogCancel ([Windows.Automation.InvokePattern]::Pattern)).Invoke()
+            return @{ How = 'Invoke'; Sent = $sent }
+        } catch { }
+    }
+    $sent = [Diagnostics.Stopwatch]::StartNew()
+    [void][UiaGateWin32]::PostMessageW($Hwnd, 0x0111, [IntPtr] 2, [IntPtr]::Zero) # WM_COMMAND, IDCANCEL
+    @{ How = 'IDCANCEL'; Sent = $sent }
+}
 $fileDialogExe = Join-Path $Bin 'file_dialog_t3.exe'
 $fileDialogProbe = 'DISM Pro file dialog probe'
 # Start-Process joins its arguments with spaces and quotes none.
@@ -2110,20 +2146,10 @@ foreach ($mode in @('folder', 'file')) {
         $status = { $b = $ownerRoot.FindFirst([Windows.Automation.TreeScope]::Children, $statusButton); if ($null -ne $b) { $b.Current.Name } }
         $checks["${mode}: the probe's tree answers while it's up"] = Wait-Until { (& $status) -eq 'pick: asked' } 2000
         $lines += Save-Screen ([PopupGateWin32]::Rect($dialogHwnd)) "file-dialog-$mode.png"
-        $cancelId = [Windows.Automation.AndCondition]::new(
-            [Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, $types::Button),
-            [Windows.Automation.PropertyCondition]::new($ae::AutomationIdProperty, '2'))
-        $hasCancel = Wait-Until {
-            $script:fileDialogCancel = $dialog.FindFirst([Windows.Automation.TreeScope]::Descendants, $cancelId)
-            if ($null -eq $script:fileDialogCancel) { $script:fileDialogCancel = Find-First $dialog $types::Button 'Cancel' }
-            $null -ne $script:fileDialogCancel
-        } 5000
-        if (-not $hasCancel) { throw 'the dialog has no Cancel button (AutomationId 2, or named Cancel) in 5 s' }
-        $cancel = $script:fileDialogCancel
-        $sw = [Diagnostics.Stopwatch]::StartNew()
-        (Get-Pattern $cancel ([Windows.Automation.InvokePattern]::Pattern)).Invoke()
+        $cancelled = Invoke-DialogCancel $dialog $dialogHwnd
+        if ($cancelled.How -ne 'Invoke') { $lines += "  ${mode}: UIA showed no Cancel button, so IDCANCEL was posted; UIA's view: $(Format-UiaView $dialog)" }
         $answered = Wait-Until { Test-Path $report } 5000
-        $answerMs = $sw.Elapsed.TotalMilliseconds
+        $answerMs = $cancelled.Sent.Elapsed.TotalMilliseconds
         $fields = @{}
         if ($answered) {
             foreach ($line in (Get-Content $report)) {
@@ -2131,7 +2157,7 @@ foreach ($mode in @('folder', 'file')) {
                 $fields[$key] = $value
             }
         }
-        $lines += "  ${mode}: Invoke on Cancel to the answer $(Format-Ms $answerMs); report: $((Get-Content $report -ErrorAction SilentlyContinue) -join ' ')"
+        $lines += "  ${mode}: $($cancelled.How) on Cancel to the answer $(Format-Ms $answerMs); report: $((Get-Content $report -ErrorAction SilentlyContinue) -join ' ')"
         $checks["${mode}: Cancel answers Ok(None) (picked=cancelled)"] = $answered -and $fields.picked -eq 'cancelled'
         $checks["${mode}: the modal loop dispatched the window's timers"] = $answered -and [int] $fields.ticks -ge 1
         $checks["${mode}: after it, the window is enabled and its tree says so"] = (Wait-Until { [FileDialogGateWin32]::IsWindowEnabled($owner) } 2000) -and (Wait-Until { (& $status) -eq 'pick: cancelled' } 2000)
@@ -2221,17 +2247,9 @@ try {
     $checks['Enter on Browse shows the system dialog, owned by the probe'] = $dialogFound -and [FileDialogGateWin32]::GetWindow($dialogHwnd, 4) -eq $pickerHwnd # GW_OWNER
     if ($dialogFound) {
         $lines += Save-Screen ([PopupGateWin32]::Rect($dialogHwnd)) 'picker-dialog.png'
-        $pickerCancelId = [Windows.Automation.AndCondition]::new(
-            [Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, $types::Button),
-            [Windows.Automation.PropertyCondition]::new($ae::AutomationIdProperty, '2'))
-        $pickerCancel = $null
-        $hasCancel = Wait-Until {
-            $script:pickerCancel = $pickerDialog.FindFirst([Windows.Automation.TreeScope]::Descendants, $pickerCancelId)
-            if ($null -eq $script:pickerCancel) { $script:pickerCancel = Find-First $pickerDialog $types::Button 'Cancel' }
-            $null -ne $script:pickerCancel
-        } 5000
-        if ($hasCancel) { (Get-Pattern $pickerCancel ([Windows.Automation.InvokePattern]::Pattern)).Invoke() }
-        $checks['Cancel in it leaves the page as it was'] = $hasCancel -and (Wait-Until {
+        $cancelled = Invoke-DialogCancel $pickerDialog $dialogHwnd
+        if ($cancelled.How -ne 'Invoke') { $lines += "UIA showed no Cancel button in the dialog, so IDCANCEL was posted; UIA's view: $(Format-UiaView $pickerDialog)" }
+        $checks['Cancel in it leaves the page as it was'] = (Wait-Until {
             $back = Find-First $root $types::Button $browseName
             (Find-Elements $root $types::Group 'Choose a folder').Count -eq 0 -and $null -ne (Find-First $root $types::Text 'No folder chosen') -and $null -ne $back -and $back.Current.HasKeyboardFocus
         } 5000)

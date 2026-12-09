@@ -690,9 +690,8 @@ pub(crate) mod tests {
     };
 
     use windows_sys::{
-        Win32::UI::{
-            Input::KeyboardAndMouse::VK_ESCAPE,
-            WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE, WM_KEYDOWN, WM_KEYUP},
+        Win32::UI::WindowsAndMessaging::{
+            FindWindowW, IDCANCEL, PostMessageW, WM_CLOSE, WM_COMMAND,
         },
         core::HRESULT,
     };
@@ -999,8 +998,11 @@ pub(crate) mod tests {
         assert!(drives.windows(2).all(|w| w[0] < w[1]), "in letter order");
     }
 
-    /// A helper thread that finds the window titled `title` (the dialog) and presses Esc in it,
-    /// as a user would. It looks for 15 s at most, or until [`Closer::finish`].
+    /// A helper thread that finds the window titled `title` (the dialog) and cancels it, as its
+    /// Cancel button or Esc would: `WM_COMMAND` `IDCANCEL`, posted every 250 ms until the pick
+    /// returns. A single posted Esc keystroke never reached real Windows' item dialog (spike run
+    /// 45518426068: T3 waited until its step's timeout), and a cancel posted before the dialog is
+    /// ready to take it would be lost. It looks for 15 s at most, or until [`Closer::finish`].
     pub(crate) fn close_with_esc(title: &'static str) -> Closer {
         close_with_esc_after(title, Duration::ZERO)
     }
@@ -1008,46 +1010,56 @@ pub(crate) mod tests {
     /// As [`close_with_esc`], `after` once the dialog shows: the window's messages meanwhile go
     /// through the dialog's modal loop.
     pub(crate) fn close_with_esc_after(title: &'static str, after: Duration) -> Closer {
-        when_shown(title, move |dialog| {
-            thread::sleep(after);
-            // SAFETY: posting needs no access to the window; a closed one fails the call.
-            unsafe {
-                PostMessageW(dialog, WM_KEYDOWN, usize::from(VK_ESCAPE), 0);
-                PostMessageW(dialog, WM_KEYUP, usize::from(VK_ESCAPE), 0);
+        let mut first = true;
+        when_shown(title, true, move |dialog| {
+            if std::mem::take(&mut first) {
+                thread::sleep(after);
             }
+            // SAFETY: posting needs no access to the window; a closed one fails the call.
+            unsafe { PostMessageW(dialog, WM_COMMAND, IDCANCEL as usize, 0) };
         })
     }
 
     /// As [`close_with_esc`], but closes the dialog's owner instead (`WM_CLOSE`, as the user's
-    /// Alt+F4 or a shutdown would), which takes the dialog with it.
+    /// Alt+F4 or a shutdown would), which takes the dialog with it. Posted once.
     pub(crate) fn close_owner_when_shown(title: &'static str, owner: HWND) -> Closer {
         // A window handle is a number another thread may post to.
         let owner = owner.addr();
-        when_shown(title, move |_| {
+        when_shown(title, false, move |_| {
             let owner: HWND = std::ptr::without_provenance_mut(owner);
             // SAFETY: as above.
             unsafe { PostMessageW(owner, WM_CLOSE, 0, 0) };
         })
     }
 
-    /// A helper thread that finds the window titled `title` and runs `act` on it once; see
-    /// [`close_with_esc`].
-    fn when_shown(title: &'static str, act: impl FnOnce(HWND) + Send + 'static) -> Closer {
+    /// A helper thread that finds the window titled `title` and runs `act` on it: once, or with
+    /// `again`, every 250 ms until [`Closer::finish`]; see [`close_with_esc`].
+    fn when_shown(
+        title: &'static str,
+        again: bool,
+        mut act: impl FnMut(HWND) + Send + 'static,
+    ) -> Closer {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let thread = thread::spawn(move || {
             let wide = WideCString::new(title).unwrap_or_else(|e| unreachable!("{e}"));
             let until = Instant::now() + Duration::from_secs(15);
-            while Instant::now() < until && !stopped.load(Ordering::Acquire) {
+            let mut found = false;
+            while !stopped.load(Ordering::Acquire) && (found || Instant::now() < until) {
                 // SAFETY: a NUL-terminated title, read during the call; no class.
                 let dialog = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
-                if !dialog.is_null() {
-                    act(dialog);
-                    return true;
+                if dialog.is_null() {
+                    thread::sleep(Duration::from_millis(20));
+                    continue;
                 }
-                thread::sleep(Duration::from_millis(20));
+                found = true;
+                act(dialog);
+                if !again {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(250));
             }
-            false
+            found
         });
         Closer { stop, thread }
     }

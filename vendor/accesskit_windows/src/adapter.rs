@@ -59,7 +59,9 @@ fn open_close_events(node: &NodeRef) -> Option<(UIA_EVENT_ID, UIA_EVENT_ID)> {
 /// Queues the opened event of every menu and tooltip under `node` that a client sees, in tree
 /// order, `node` itself included.
 fn queue_opened(context: &Arc<Context>, node: &NodeRef, queue: &mut Vec<QueuedEvent>) {
-    if let Some((opened, _)) = open_close_events(node) {
+    if let Some((opened, _)) = open_close_events(node)
+        && context.opens(node.id())
+    {
         queue.push(QueuedEvent::Simple {
             element: context
                 .get_or_create_platform_node(node.id())
@@ -308,7 +310,9 @@ impl TreeChangeHandler for AdapterChangeHandler<'_> {
         }
         // dpro: a menu or a tooltip added is one opened (PATCHES.md, 12 and 13). A popup kept
         // for its next open comes back as new nodes, so every open raises it.
-        if let Some((opened, _)) = open_close_events(node) {
+        if let Some((opened, _)) = open_close_events(node)
+            && self.context.opens(node.id())
+        {
             let platform_node = self.context.get_or_create_platform_node(node.id());
             self.queue.push(QueuedEvent::Simple {
                 element: platform_node.into_interface(),
@@ -343,9 +347,12 @@ impl TreeChangeHandler for AdapterChangeHandler<'_> {
                 .get_or_create_platform_node(new_node.id())
                 .into_interface();
             if let Some((_, closed)) = was {
+                self.context.closes(old_node.id());
                 self.queue_closed(element.clone(), closed);
             }
-            if let Some((opened, _)) = is {
+            if let Some((opened, _)) = is
+                && self.context.opens(new_node.id())
+            {
                 self.queue.push(QueuedEvent::Simple {
                     element,
                     event_id: opened,
@@ -430,6 +437,8 @@ impl TreeChangeHandler for AdapterChangeHandler<'_> {
         self.insert_text_change_if_needed(node);
         // dpro: a menu or a tooltip removed is one closed (PATCHES.md, 12 and 13), raised on the
         // platform node a client may hold for it, taken before it's dropped.
+        // Forgotten as open whether or not the client still sees it: its id may come back.
+        self.context.closes(node.id());
         let closed = open_close_events(node).map(|(_, closed)| {
             let element: IRawElementProviderSimple = self
                 .context
