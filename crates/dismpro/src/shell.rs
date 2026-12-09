@@ -694,3 +694,39 @@ impl Model for Shell {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// TD-0009 A5.9: every command's label and keywords, every page's name and every key's name the
+    /// palette shows are in the catalog the binary builds in (a missing ID shows as the ID).
+    #[test]
+    fn the_catalog_has_every_string_the_shell_asks_for() {
+        let m = catalog();
+        let mut ids: Vec<&str> = command::REGISTRY
+            .iter()
+            .flat_map(|c| [c.label, c.keywords])
+            .collect();
+        ids.extend(command::PAGES.iter().map(|&r| nav_id(r)));
+        ids.extend([
+            "shell-key-ctrl",
+            "shell-key-alt",
+            "shell-key-shift",
+            "shell-key-left",
+            "shell-key-right",
+            "shell-search-placeholder",
+            "shell-history-meta",
+            "shell-interrupted-toast",
+            "shell-activity-button-interrupted",
+            "shell-landmark-sheet",
+            "op-features-enable",
+            "job-status-completed",
+            "ui-badge-partial",
+            "fmt-utc",
+        ]);
+        for id in ids {
+            assert_ne!(m.text(id), id, "{id} is in the catalog");
+        }
+    }
+}
