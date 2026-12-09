@@ -253,8 +253,19 @@ impl App {
         fx.push(Effect::Engine(EngineCommand::Discover));
     }
 
-    /// Handles `msg`, pushing what it needs done into `fx`.
+    /// Handles `msg`, pushing what it needs done into `fx`. The engine's events, which a wake
+    /// drains by the dozen (U27, `shell::engine_drain`), go straight to [`engine`](Self::engine);
+    /// the user's messages through the rest, out of line.
+    #[inline]
     pub fn update(&mut self, msg: Msg, fx: &mut Vec<Effect>) {
+        match msg {
+            Msg::Engine(event) => self.engine(event, fx),
+            msg => self.user(msg, fx),
+        }
+    }
+
+    #[inline(never)]
+    fn user(&mut self, msg: Msg, fx: &mut Vec<Effect>) {
         match msg {
             Msg::Navigate(route) => {
                 if self.rail_open {
@@ -309,18 +320,48 @@ impl App {
                 self.rail_open = !self.rail_open;
                 self.rev.bump();
             }
-            Msg::Picker(msg) => {
-                match self.sheet.update(msg) {
-                    SheetStep::Nothing => {}
-                    SheetStep::List(request) => fx.push(Effect::List(request)),
-                    SheetStep::Chose(path) => {
-                        let path = path.to_string_lossy().into_owned();
-                        self.target(TargetMsg::Folder(path), fx);
-                    }
-                }
-                self.rev.bump();
+            Msg::Picker(msg) => self.picker(msg, fx),
+        }
+    }
+
+    /// The in-app picker's message. Out of line, as [`history`](Self::history) is: the engine's
+    /// drain stays as small as it was (U27, `shell::engine_drain`).
+    #[inline(never)]
+    fn picker(&mut self, msg: PickerMsg, fx: &mut Vec<Effect>) {
+        match self.sheet.update(msg) {
+            SheetStep::Nothing => {}
+            SheetStep::List(request) => fx.push(Effect::List(request)),
+            SheetStep::Chose(path) => {
+                let path = path.to_string_lossy().into_owned();
+                self.target(TargetMsg::Folder(path), fx);
             }
         }
+        self.rev.bump();
+    }
+
+    /// A target's journal came. A late answer for a target no longer active is dropped; the
+    /// first one this session holding an interrupted job raises the toast.
+    #[inline(never)]
+    fn history(&mut self, target: TargetKey, rows: Option<Vec<HistoryRow>>) {
+        if self.targets.active != Some(target) {
+            return;
+        }
+        self.history.target = Some(target);
+        self.history.unreadable = rows.is_none();
+        self.history.rows = rows.unwrap_or_default();
+        self.history.rev.bump();
+        if !self.toasted
+            && let Some(r) = self
+                .history
+                .rows
+                .iter()
+                .find(|r| r.state == JobState::Interrupted)
+        {
+            self.toasted = true;
+            self.toast = Some(r.job);
+        }
+        let len = self.history.rows.len();
+        self.history.current = self.history.current.filter(|&c| (c as usize) < len);
     }
 
     /// Runs command `id` if it's available now.
@@ -470,27 +511,7 @@ impl App {
                 self.targets.not_windows = Some(spec);
                 self.targets.rev.bump();
             }
-            EngineEvent::History { target, rows } => {
-                // A late answer for a target no longer active is dropped.
-                if self.targets.active == Some(target) {
-                    self.history.target = Some(target);
-                    self.history.unreadable = rows.is_none();
-                    self.history.rows = rows.unwrap_or_default();
-                    self.history.rev.bump();
-                    if !self.toasted
-                        && let Some(r) = self
-                            .history
-                            .rows
-                            .iter()
-                            .find(|r| r.state == JobState::Interrupted)
-                    {
-                        self.toasted = true;
-                        self.toast = Some(r.job);
-                    }
-                    let len = self.history.rows.len();
-                    self.history.current = self.history.current.filter(|&c| (c as usize) < len);
-                }
-            }
+            EngineEvent::History { target, rows } => self.history(target, rows),
             // Jobs start from A6's drawer (3.3); 5d draws what the bridge reports.
             EngineEvent::Progress { .. } => {}
             EngineEvent::Stopped => self.stopped = true,
