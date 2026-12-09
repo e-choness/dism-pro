@@ -11,7 +11,9 @@ use crate::{
     command::{self, CommandId, EntryRef},
     engine::{EngineCommand, EngineEvent, TargetKey},
     palette::PaletteVm,
+    picker::ListRequest,
     prefs::{Glass, ThemePref, UiState},
+    sheet::{PickerMsg, PickerSheet, SheetStep},
     targets::{PillState, TargetsVm},
 };
 
@@ -77,6 +79,8 @@ pub enum Msg {
     /// A command, by its accelerator or a menu (the palette runs its own through `Palette`).
     Command(CommandId),
     Palette(PaletteMsg),
+    /// The in-app folder picker.
+    Picker(PickerMsg),
 }
 
 /// The palette's messages.
@@ -146,6 +150,8 @@ pub enum Effect {
     Frame(FrameCmd),
     /// Ask for a folder to look in for Windows (`TargetMsg::Folder` brings it).
     PickFolder,
+    /// List a folder for the in-app picker (`PickerMsg::Listed` brings its entries).
+    List(ListRequest),
 }
 
 /// The shell's state.
@@ -168,6 +174,8 @@ pub struct App {
     /// The target switcher is open under the pill.
     pub switcher: bool,
     pub palette: PaletteVm,
+    /// Choose a folder…'s in-app picker, where there's no system dialog.
+    pub sheet: PickerSheet,
     pub rev: Rev,
 }
 
@@ -185,6 +193,7 @@ impl App {
             maximized: false,
             switcher: false,
             palette: PaletteVm::default(),
+            sheet: PickerSheet::default(),
             rev: Rev::default(),
         }
     }
@@ -230,6 +239,17 @@ impl App {
             Msg::Prefs(msg) => self.prefs(msg, fx),
             Msg::Command(id) => self.run(id, fx),
             Msg::Palette(msg) => self.palette(msg, fx),
+            Msg::Picker(msg) => {
+                match self.sheet.update(msg) {
+                    SheetStep::Nothing => {}
+                    SheetStep::List(request) => fx.push(Effect::List(request)),
+                    SheetStep::Chose(path) => {
+                        let path = path.to_string_lossy().into_owned();
+                        self.target(TargetMsg::Folder(path), fx);
+                    }
+                }
+                self.rev.bump();
+            }
         }
     }
 

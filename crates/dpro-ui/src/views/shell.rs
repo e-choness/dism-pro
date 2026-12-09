@@ -6,17 +6,22 @@
 //! The view formats nothing: every string it shows is in [`ShellText`], which the binary fills
 //! from its catalog whenever [`App::rev`] moves (U8: no allocation per frame).
 
+use std::path::Path;
+
 use dpro_app::{
     app::{App, FrameCmd, Msg, PaletteMsg, PrefsMsg, Route, TargetMsg},
     engine::TargetKey,
+    picker::Listing,
     prefs::{Glass, ThemePref},
+    sheet::PickerMsg,
     targets::PillState,
 };
 
 use crate::{
-    Align, Axis, Cx, Dim, Element, Icon, Insert, Insets, Justify, Key, Landmark, Look, Radius,
-    Size, Style, TextEdit, TextStyle, Tone, Tri,
-    composite::{PaletteRow, PaletteView},
+    Align, Axis, Cells, Column, ColumnId, Cx, Dim, Element, Icon, Insert, Insets, Justify, Key,
+    Landmark, Live, Look, Radius, Row, RowKey, RowLines, Size, Status, Style, Table, TableEvent,
+    TextEdit, TextStyle, Tone, Track, Tri,
+    composite::{ErrorPanel, ErrorTone, PaletteRow, PaletteView, PathPicker},
     tokens::{self, shell},
 };
 
@@ -58,6 +63,36 @@ pub const THEME: Key = Key::name("theme");
 pub const GLASS: Key = Key::name("glass");
 /// The command palette, in its popup.
 pub const PALETTE: Key = Key::name("palette");
+/// Choose a folder…'s in-app picker, a sheet in place of the rail and the page.
+pub const PICKER: Key = Key::name("picker");
+/// The picker's columns: Name, and Date modified (which a narrow window may hide).
+fn picker_columns(text: &PickerText) -> [Column<'_>; 2] {
+    [
+        Column {
+            id: ColumnId(0),
+            header: &text.columns[0],
+            width: Track::Share(1.0),
+            min: tokens::picker::NAME_MIN,
+            align: Align::Start,
+            mono: false,
+            sort: None,
+            hideable: false,
+        },
+        Column {
+            id: ColumnId(1),
+            header: &text.columns[1],
+            width: Track::Fixed(tokens::picker::MODIFIED_W),
+            min: tokens::picker::MODIFIED_MIN,
+            align: Align::Start,
+            mono: false,
+            sort: None,
+            hideable: true,
+        },
+    ]
+}
+
+/// The picker's drive list, in its popup.
+pub const DRIVE_LIST: Key = Key::name("drives");
 
 /// What a node is in the custom frame's title bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +161,31 @@ pub struct ShellText {
     /// The title bar region's kind, `shell-landmark-title-bar`.
     pub title_bar_region: String,
     pub palette: PaletteText,
+    pub picker: PickerText,
+}
+
+/// The in-app picker's strings (`ui-picker-*`, the drawer's Close and Cancel).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PickerText {
+    pub title: String,
+    pub close: String,
+    pub cancel: String,
+    pub path: String,
+    pub up: String,
+    pub drives: String,
+    pub select: String,
+    /// The sheet's landmark kind, `shell-landmark-sheet`.
+    pub region: String,
+    pub loading: String,
+    pub empty: String,
+    pub details: String,
+    pub copy: String,
+    /// The columns' headers: Name and Date modified.
+    pub columns: [String; 2],
+    /// The error panel's title for the sheet's error now; empty without one.
+    pub error: String,
+    /// Each drive's line in the drive list.
+    pub drive_lines: Vec<String>,
 }
 
 /// The palette's strings: its own (`ui-palette-*`), and each entry's.
@@ -203,10 +263,149 @@ pub fn view(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
             ..Style::default()
         }),
         |cx| {
-            rail(app, text, cx);
-            page(app, text, cx);
+            if app.sheet.open {
+                folder_picker(app, &text.picker, cx);
+            } else {
+                rail(app, text, cx);
+                page(app, text, cx);
+            }
         },
     );
+}
+
+fn picker_path(edit: TextEdit) -> Msg {
+    Msg::Picker(PickerMsg::Edit {
+        start: edit.start,
+        end: edit.end,
+        insert: inserted(edit.insert),
+    })
+}
+
+fn picker_close() -> Msg {
+    Msg::Picker(PickerMsg::Close)
+}
+
+fn picker_table(event: TableEvent) -> Msg {
+    Msg::Picker(match event {
+        TableEvent::Current(at) => PickerMsg::Current(at),
+        TableEvent::Activate(at) => PickerMsg::Activate(at),
+        _ => PickerMsg::Ignored,
+    })
+}
+
+/// Choose a folder…'s in-app picker (TD-0009 A3.8): a sheet over the body, where Windows has no
+/// file dialog. Its Esc and focus return are the sheet's.
+fn folder_picker(app: &App, text: &PickerText, cx: &mut Cx<'_, Msg>) {
+    let sheet = &app.sheet;
+    let folder = &sheet.folder;
+    let status = match folder.listing() {
+        _ if !folder.is_empty() => None,
+        Listing::Loading => Some(text.loading.as_str()),
+        Listing::Listed => Some(text.empty.as_str()),
+        Listing::Idle | Listing::Failed(_) => None,
+    }
+    .map(|text| Status { text, action: None });
+    let error = sheet.error().map(|_| ErrorPanel {
+        tone: ErrorTone::Error,
+        title: &text.error,
+        code: "",
+        api: "",
+        next: "",
+        log: None,
+        expanded: sheet.details,
+        details: (&text.details, Msg::Picker(PickerMsg::Details)),
+        actions: [None, None],
+        // The title is the whole error: nothing more to copy.
+        copy: (&text.copy, Msg::Picker(PickerMsg::Ignored)),
+        live: Live::Assertive,
+    });
+    let columns = picker_columns(text);
+    let p = PathPicker {
+        title: &text.title,
+        close: picker_close,
+        close_label: &text.close,
+        path: (&text.path, folder.path(), picker_path),
+        go: Msg::Picker(PickerMsg::Go),
+        up: (
+            &text.up,
+            folder
+                .folder()
+                .is_some_and(|f| f.parent().is_some())
+                .then_some(Msg::Picker(PickerMsg::Up)),
+        ),
+        drives: (
+            &text.drives,
+            folder.root().and_then(Path::to_str).unwrap_or(""),
+            sheet.drives_open,
+            Msg::Picker(PickerMsg::Drives),
+        ),
+        error,
+        table: Table {
+            rows: folder.len(),
+            lines: RowLines::One,
+            groups: &[],
+            columns: &columns,
+            widths: &[],
+            hidden: &[],
+            sorted: None,
+            sort_status: ["", ""],
+            checks: None,
+            current: folder.table().current_view(),
+            status,
+            context: false,
+            on: picker_table,
+        },
+        cancel: &text.cancel,
+        select: (
+            &text.select,
+            folder
+                .can_choose()
+                .then_some(Msg::Picker(PickerMsg::Select)),
+        ),
+        region: &text.region,
+    };
+    cx.path_picker(PICKER, &p, |at, cells: &mut Cells<'_>| {
+        let source = folder
+            .table()
+            .view()
+            .get(at as usize)
+            .copied()
+            .unwrap_or(at);
+        if let Some(e) = folder.entry(source) {
+            cells.push(&e.name);
+            match e.modified {
+                Some(t) => cells.date(t),
+                None => cells.push(""),
+            }
+        }
+        Row {
+            key: RowKey(u64::from(source)),
+            check: None,
+            locked: "",
+        }
+    });
+}
+
+/// The picker's drive list, in its popup: each drive, the shown one checked.
+pub fn drive_list(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
+    let shown = app.sheet.folder.root();
+    cx.add_with(Element::menu(DRIVE_LIST), |cx| {
+        for (at, (drive, line)) in app
+            .sheet
+            .drives
+            .iter()
+            .zip(&text.picker.drive_lines)
+            .enumerate()
+        {
+            let at = u32::try_from(at).unwrap_or(u32::MAX);
+            cx.add(Element::menu_check(
+                Key::index(u64::from(at)),
+                line,
+                shown == Some(drive.as_path()),
+                Msg::Picker(PickerMsg::Drive(at)),
+            ));
+        }
+    });
 }
 
 /// `[≡]`, the title, the target pill, the drag area, Activity and Settings, and the caption
@@ -633,14 +832,18 @@ pub fn palette(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
 
 /// The palette field's edit as the app's message.
 fn palette_edit(edit: TextEdit) -> Msg {
-    let insert = match edit.insert {
-        Insert::Nothing => String::new(),
-        Insert::Char(c) => c.to_string(),
-        Insert::Text(t) => t.into(),
-    };
     Msg::Palette(PaletteMsg::Edit {
         start: edit.start,
         end: edit.end,
-        insert,
+        insert: inserted(edit.insert),
     })
+}
+
+/// What an edit puts in, as the app's messages carry it.
+fn inserted(insert: Insert) -> String {
+    match insert {
+        Insert::Nothing => String::new(),
+        Insert::Char(c) => c.to_string(),
+        Insert::Text(t) => t.into(),
+    }
 }

@@ -9,6 +9,8 @@ shell-caption-restore = Restore
 shell-caption-close = Close
 # How a screen reader names the title bar when it lists the window's landmarks.
 shell-landmark-title-bar = title bar
+# How a screen reader names the in-app folder picker's sheet among the landmarks.
+shell-landmark-sheet = sheet
 
 ## The target pill: the kind, then the detail.
 

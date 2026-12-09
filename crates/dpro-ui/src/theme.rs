@@ -976,6 +976,11 @@ pub mod tokens {
         pub const CONTROL_H: f32 = 32.0;
         /// The drive list's least width: `C:\` and its chevron at 100 % text.
         pub const DRIVES_W: f32 = 88.0;
+        /// The Name column's least width.
+        pub const NAME_MIN: f32 = 160.0;
+        /// The Date modified column's width, and its least.
+        pub const MODIFIED_W: f32 = 160.0;
+        pub const MODIFIED_MIN: f32 = 96.0;
     }
 
     // Roadmap 3.2: the app shell (TD-0009 A5.5; artboards 01, 03 and 06, doc 05 §4).

@@ -14,7 +14,9 @@ use dpro_app::{
     command::{self, Accel, AccelKey, EntryRef},
     engine::{EngineEvent, TargetKey, TargetRow},
     palette::{PaletteEntry, PaletteVm},
+    picker::{FsLister, ListError, Lister},
     prefs::{Glass, Placement, ThemePref},
+    sheet::{PickerMsg, PickerSheet, SheetError},
     targets::{PillState, TargetsVm},
 };
 use dpro_cli_fmt::messages::Messages;
@@ -23,11 +25,11 @@ use dpro_ui::{
     Cx, Key, KeyCode, KeyEvent, Popup, PopupKind, Scheme,
     materials::GlassPref,
     platform::{Model, Waker},
-    views::shell::{self as shell_view, PaletteText, Part, ShellText, view},
+    views::shell::{self as shell_view, PaletteText, Part, PickerText, ShellText, view},
 };
 use dpro_win::gui::{
     NcHit, WindowCmd, WindowPlacement,
-    file_dialog::{Pick, PickMode, Picked},
+    file_dialog::{self, Pick, PickMode, Picked},
     probe,
 };
 
@@ -65,6 +67,8 @@ pub(crate) struct Shell {
     pick_title: String,
     /// The active target's folder, kept for `shell-target-gone` once its row is gone.
     last_path: String,
+    /// The in-app picker's lister, once the window's waker came.
+    lister: Option<FsLister>,
 }
 
 impl Shell {
@@ -83,6 +87,7 @@ impl Shell {
             pick_folder: false,
             pick_title: String::new(),
             last_path: String::new(),
+            lister: None,
         };
         shell.app.start(&mut shell.fx);
         shell.effects();
@@ -105,6 +110,11 @@ impl Shell {
                 Effect::TargetShown => probe::target_shown(),
                 Effect::Frame(cmd) => self.frame_cmd = Some(cmd),
                 Effect::PickFolder => self.pick_folder = true,
+                Effect::List(request) => {
+                    if let Some(lister) = &mut self.lister {
+                        lister.start(request);
+                    }
+                }
             }
         }
     }
@@ -169,6 +179,7 @@ impl Shell {
         if let Some(row) = active {
             self.last_path = folder(&row.target);
         }
+        picker_text(m, &self.app.sheet, &mut self.text.picker);
         let t = &mut self.text;
         t.title = m.text("shell-title");
         t.nav = [
@@ -371,12 +382,55 @@ fn folder(target: &Target) -> String {
     dpro_app::display::display_text(&path.to_string_lossy()).into_owned()
 }
 
-/// The folder dialog's answer: a folder to look in, or nothing (cancelled, or no dialog).
+/// The folder dialog's answer: a folder to look in, nothing (cancelled), or the in-app picker
+/// where there's no dialog (`WinPE`) or it failed (A3.8).
 fn folder_picked(picked: Picked) -> Msg {
     match picked {
         Ok(Some(path)) => Msg::Target(TargetMsg::Folder(path.to_string_lossy().into_owned())),
-        Ok(None) | Err(_) => Msg::Target(TargetMsg::Close),
+        Ok(None) => Msg::Target(TargetMsg::Close),
+        Err(_) => Msg::Picker(PickerMsg::Open(file_dialog::drives())),
     }
+}
+
+/// The in-app picker's strings, its error's and its drives' lines.
+fn picker_text(m: &Messages, sheet: &PickerSheet, t: &mut PickerText) {
+    t.title = m.text("ui-picker-folder-title");
+    t.close = m.text("ui-drawer-close");
+    t.cancel = m.text("ui-drawer-cancel");
+    t.path = m.text("ui-picker-path");
+    t.up = m.text("ui-picker-up");
+    t.drives = m.text("ui-picker-drives");
+    t.select = m.text("ui-picker-select-folder");
+    t.region = m.text("shell-landmark-sheet");
+    t.loading = m.text("ui-loading");
+    t.empty = m.text("ui-picker-empty-folders");
+    t.details = m.text("ui-error-details");
+    t.copy = m.text("ui-error-copy");
+    t.columns = [
+        m.text("ui-picker-name-column"),
+        m.text("ui-picker-modified-column"),
+    ];
+    t.error = match sheet.error() {
+        None => String::new(),
+        Some(e) => {
+            let id = match e {
+                SheetError::Refused => "ui-picker-refused",
+                SheetError::Listing(ListError::NotFound) => "ui-picker-not-found",
+                SheetError::Listing(ListError::NotFolder) => "ui-picker-not-folder",
+                SheetError::Listing(ListError::Denied) => "ui-picker-denied",
+                SheetError::Listing(ListError::Failed(_)) => "ui-picker-failed",
+            };
+            let path = sheet.folder.path();
+            m.get(id, &[("path", &path as &dyn Display)])
+        }
+    };
+    t.drive_lines.clear();
+    t.drive_lines.extend(
+        sheet
+            .drives
+            .iter()
+            .map(|d| dpro_app::display::display_text(&d.to_string_lossy()).into_owned()),
+    );
 }
 
 /// `10.0.26100.2033`.
@@ -403,6 +457,10 @@ impl Model for Shell {
     /// The bridge's events wake the window from now on; one wake goes out at once for what
     /// arrived before the window existed.
     fn attach(&mut self, waker: Waker) {
+        let for_lister = waker.clone();
+        self.lister = Some(FsLister::new(Box::new(move || {
+            for_lister.wake();
+        })));
         self.bridge.outbox.attach(move || waker.wake());
     }
 
@@ -413,14 +471,23 @@ impl Model for Shell {
         for event in self.events.drain(..) {
             self.app.update(Msg::Engine(event), &mut self.fx);
         }
+        while let Some(batch) = self.lister.as_mut().and_then(Lister::poll) {
+            self.app
+                .update(Msg::Picker(PickerMsg::Listed(batch)), &mut self.fx);
+        }
         self.effects();
         self.refresh_text();
         None
     }
 
-    /// The switcher, under the pill.
+    /// The palette, the picker's drive list, or the switcher under the pill.
     fn popup(&self) -> Option<Popup<Msg>> {
-        if self.app.palette.open {
+        if self.app.sheet.open {
+            self.app.sheet.drives_open.then_some(Popup {
+                kind: PopupKind::Menu,
+                on_close: Msg::Picker(PickerMsg::Drives),
+            })
+        } else if self.app.palette.open {
             Some(Popup {
                 kind: PopupKind::Palette,
                 on_close: Msg::Palette(PaletteMsg::Close),
@@ -434,7 +501,9 @@ impl Model for Shell {
     }
 
     fn popup_view(&self, cx: &mut Cx<'_, Msg>) {
-        if self.app.palette.open {
+        if self.app.sheet.open {
+            shell_view::drive_list(&self.app, &self.text, cx);
+        } else if self.app.palette.open {
             shell_view::palette(&self.app, &self.text, cx);
         } else {
             shell_view::switcher(&self.app, &self.text, cx);
@@ -514,8 +583,8 @@ impl Model for Shell {
         })
     }
 
-    /// Choose a folder…'s system dialog. Without one (`WinPE`) nothing opens yet: the in-app
-    /// picker joins in slice 5c, and `--target` names a folder meanwhile.
+    /// Choose a folder…'s system dialog. Without one (`WinPE`) its answer opens the in-app picker
+    /// ([`folder_picked`]).
     fn picks(&mut self, mut f: impl FnMut(&Pick<'_>, fn(Picked) -> Msg)) {
         if std::mem::take(&mut self.pick_folder) {
             let pick = Pick {

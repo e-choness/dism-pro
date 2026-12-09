@@ -16,6 +16,7 @@ mod fold;
 pub mod palette;
 pub mod picker;
 pub mod prefs;
+pub mod sheet;
 pub mod table;
 pub mod targets;
 

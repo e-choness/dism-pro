@@ -11,17 +11,18 @@
 use std::path::PathBuf;
 
 use dpro_app::{
-    app::{App, Msg, PaletteMsg, PrefsMsg, Route},
+    app::{App, Effect, Msg, PaletteMsg, PrefsMsg, Route},
     command,
     engine::{EngineEvent, Facts, TargetKey, TargetRow},
     palette::PaletteEntry,
     prefs::{ThemePref, UiState},
+    sheet::PickerMsg,
 };
 use dpro_core::{id::TargetId, plan::OsBuild, target::Target};
 use dpro_ui::{
-    FakeText, Input, Key, KeyCode, KeyEvent, Mods, Motion, Point, Size, Tri, Ui,
+    FakeText, Input, Key, KeyCode, KeyEvent, Mods, Motion, NodeId, Point, Size, Tri, Ui,
     accesskit::Role as AkRole,
-    composite::{PALETTE_LIST, PALETTE_STATUS},
+    composite::{PALETTE_LIST, PALETTE_STATUS, PICKER_ERROR, PICKER_PATH},
     tokens::shell as shell_tokens,
     views::shell::{self, Part, ShellText, view},
 };
@@ -484,4 +485,83 @@ fn a_client_sees_the_shells_landmarks() {
         ]),
         Some(AkRole::Button)
     );
+}
+
+/// The node keyed `key` under `from`, breadth first.
+fn under(ui: &Ui<Msg>, from: NodeId, key: Key) -> Option<NodeId> {
+    let mut queue = std::collections::VecDeque::from([from]);
+    while let Some(id) = queue.pop_front() {
+        for c in ui.children(id) {
+            if ui.info(c).is_some_and(|n| n.key == key) {
+                return Some(c);
+            }
+            queue.push_back(c);
+        }
+    }
+    None
+}
+
+/// TD-0009 A3.8, A5.5 (slice 5c): where Windows has no folder dialog, Choose a folder… opens the
+/// in-app picker as a sheet in place of the rail and the page, on the first drive that isn't a
+/// floppy's; a refused path shows the binary's error; the drive list checks the shown drive.
+#[test]
+fn the_in_app_picker_takes_the_body_and_shows_its_error_and_drives() {
+    let root = PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" });
+    let mut app = App::new(UiState::default(), false);
+    let mut fx = Vec::new();
+    app.update(
+        Msg::Picker(PickerMsg::Open(vec![PathBuf::from(r"A:\"), root.clone()])),
+        &mut fx,
+    );
+    assert!(
+        matches!(fx.as_slice(), [Effect::List(r)] if r.path == root),
+        "{fx:?}"
+    );
+    let mut t = text("This PC");
+    t.picker.title = "Choose a folder".into();
+    t.picker.path = "Path".into();
+    let ui = built(&app, &t);
+    let picker = ui.find(&[shell::BODY, shell::PICKER]).expect("the sheet");
+    assert!(
+        ui.find(&[shell::BODY, shell::RAIL]).is_none(),
+        "the rail gives way"
+    );
+    let field = under(&ui, picker, PICKER_PATH).expect("the path field");
+    assert_eq!(ui.info(field).expect("info").text, root.to_string_lossy());
+    assert!(under(&ui, picker, PICKER_ERROR).is_none());
+
+    let len = u32::try_from(app.sheet.folder.path().len()).expect("short");
+    app.update(
+        Msg::Picker(PickerMsg::Edit {
+            start: 0,
+            end: len,
+            insert: "relative".into(),
+        }),
+        &mut fx,
+    );
+    app.update(Msg::Picker(PickerMsg::Go), &mut fx);
+    t.picker.error = "“relative” isn't a full path.".into();
+    let ui = built(&app, &t);
+    let picker = ui.find(&[shell::BODY, shell::PICKER]).expect("the sheet");
+    assert!(
+        under(&ui, picker, PICKER_ERROR).is_some(),
+        "the error panel"
+    );
+
+    app.update(Msg::Picker(PickerMsg::Drives), &mut fx);
+    t.picker.drive_lines = vec![r"A:\".into(), root.to_string_lossy().into_owned()];
+    let mut ui = Ui::new(Size { w: 200.0, h: 200.0 }, 1.0, Motion::STANDARD);
+    ui.build(|cx| shell::drive_list(&app, &t, cx));
+    let check = |n: u64| {
+        let id = ui
+            .find(&[shell::DRIVE_LIST, Key::index(n)])
+            .expect("a drive");
+        ui.info(id).expect("info").check
+    };
+    assert_eq!([check(0), check(1)], [Tri::Off, Tri::On]);
+
+    app.update(Msg::Picker(PickerMsg::Close), &mut fx);
+    let ui = built(&app, &t);
+    assert!(ui.find(&[shell::BODY, shell::PICKER]).is_none());
+    assert!(ui.find(&[shell::BODY, shell::RAIL]).is_some());
 }
