@@ -263,6 +263,16 @@ pub trait Model {
     /// A volume arrived or left (a disk, a VHD, media): the model may look for targets again.
     fn volumes_changed(&mut self) {}
 
+    /// Why the session mustn't end now (`shell-shutdown-block` while a job runs), or `None`: the
+    /// host keeps the window's shutdown block in step (TD-0009 A5.5).
+    fn shutdown_block(&self) -> Option<&str> {
+        None
+    }
+
+    /// The session ends though a shutdown block was set: cancel what runs, which the journal reads
+    /// as interrupted at the next start if it doesn't finish.
+    fn session_ending(&mut self) {}
+
     /// The light or dark the user chose for the app (Settings › Appearance); `None` follows
     /// Windows' app mode. High contrast wins either way. Asked after every event.
     fn scheme(&self) -> Option<Scheme> {
@@ -602,6 +612,11 @@ impl<P: Model> Host<P> {
         if let Some(restyle) = self.model_look() {
             self.apply(restyle, cx);
         }
+        // A job started or ended: the session's end is blocked while one runs.
+        let reason = self.model.shutdown_block();
+        if reason.is_some() != cx.shutdown_blocked() {
+            cx.block_shutdown(reason);
+        }
         self.sync_popup(cx);
         self.sync_toast(cx);
         // Before the damage goes out: a blink damages the caret.
@@ -717,6 +732,10 @@ impl<P: Model> Host<P> {
             Event::Volumes => {
                 self.model.volumes_changed();
                 true
+            }
+            Event::EndSession => {
+                self.model.session_ending();
+                false
             }
             Event::History(back) => self
                 .model

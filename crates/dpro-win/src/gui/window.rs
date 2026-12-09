@@ -144,6 +144,10 @@ const APPCOMMAND_BROWSER_BACKWARD: usize = 1;
 const APPCOMMAND_BROWSER_FORWARD: usize = 2;
 /// `WM_WINDOWPOSCHANGED`: the window moved or was sized.
 const WM_WINDOWPOSCHANGED: u32 = 0x0047;
+/// `WM_QUERYENDSESSION`: may the session end?
+const WM_QUERYENDSESSION: u32 = 0x0011;
+/// `WM_ENDSESSION`: the session ends (`wParam` TRUE) or doesn't.
+const WM_ENDSESSION: u32 = 0x0016;
 
 /// `uxtheme.h`'s `MARGINS`, which windows-sys also files under `Win32_UI_Controls`.
 #[repr(C)]
@@ -562,6 +566,35 @@ impl WindowCx<'_> {
         unsafe { PostMessageW(self.hwnd, msg, wp, 0) };
     }
 
+    /// Sets the reason Windows shows for not ending the session while a job runs, or clears it
+    /// (`None`), through `ShutdownBlockReasonCreate` and `ShutdownBlockReasonDestroy`; meanwhile
+    /// `WM_QUERYENDSESSION` is answered FALSE (TD-0009 A5.5). Reasons should be short.
+    pub fn block_shutdown(&mut self, reason: Option<&str>) {
+        use windows_sys::Win32::System::Shutdown::{
+            ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy,
+        };
+        match reason {
+            Some(reason) => {
+                let wide: Vec<u16> = reason.encode_utf16().chain([0]).collect();
+                // SAFETY: hwnd is live and ours; wide is NUL-terminated and outlives the call.
+                unsafe { ShutdownBlockReasonCreate(self.hwnd, wide.as_ptr()) };
+                self.state.shutdown_blocked.set(true);
+            }
+            None => {
+                if self.state.shutdown_blocked.replace(false) {
+                    // SAFETY: hwnd is live and ours.
+                    unsafe { ShutdownBlockReasonDestroy(self.hwnd) };
+                }
+            }
+        }
+    }
+
+    /// Whether a shutdown block reason is set ([`block_shutdown`](Self::block_shutdown)).
+    #[must_use]
+    pub fn shutdown_blocked(&self) -> bool {
+        self.state.shutdown_blocked.get()
+    }
+
     /// Whether the main window is maximized, for its Maximize button's Restore look.
     #[must_use]
     pub fn is_maximized(&self) -> bool {
@@ -699,6 +732,9 @@ struct State {
     /// The last normal-state window rectangle, in screen pixels (TD-0009 A5.5): what
     /// [`WindowCx::placement`] saves. A main window's alone.
     normal: Cell<[i32; 4]>,
+    /// A shutdown block reason is set ([`WindowCx::block_shutdown`]): `WM_QUERYENDSESSION` is
+    /// answered FALSE meanwhile. A main window's alone.
+    shutdown_blocked: Cell<bool>,
     /// `TrackMouseEvent` will send `WM_NCMOUSELEAVE`: the pointer came over a caption button.
     nc_tracking: Cell<bool>,
     /// The handler last heard the pointer over a caption button.
@@ -859,6 +895,7 @@ impl State {
             close: Cell::new(false),
             custom_frame: false,
             normal: Cell::new([0; 4]),
+            shutdown_blocked: Cell::new(false),
             nc_tracking: Cell::new(false),
             nc_over: Cell::new(false),
             tracking: Cell::new(false),
@@ -1278,7 +1315,8 @@ impl State {
                 }
                 return used;
             }
-            WM_APPCOMMAND | WM_DEVICECHANGE | WM_WINDOWPOSCHANGED => {
+            WM_APPCOMMAND | WM_DEVICECHANGE | WM_WINDOWPOSCHANGED | WM_QUERYENDSESSION
+            | WM_ENDSESSION => {
                 return self.device(hwnd, msg, wp, lp);
             }
             WM_NCMOUSELEAVE => {
@@ -1296,7 +1334,19 @@ impl State {
     /// `WM_APPCOMMAND` (the mouse's back and forward buttons), `WM_DEVICECHANGE` (a volume came
     /// or went) and `WM_WINDOWPOSCHANGED` (the normal rectangle to save): the last two the main
     /// window's alone. `WM_WINDOWPOSCHANGED` goes on to `DefWindowProc`, which sends `WM_SIZE`.
+    /// `WM_QUERYENDSESSION` is FALSE while a shutdown block is set, and `WM_ENDSESSION` then tells
+    /// the handler ([`Event::EndSession`]).
     fn device(&self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        if msg == WM_QUERYENDSESSION {
+            // FALSE while a job runs (TD-0009 A5.5): Windows shows the block's reason.
+            return Some(LRESULT::from(!self.shutdown_blocked.get()));
+        }
+        if msg == WM_ENDSESSION {
+            if wp != 0 && self.kind == Kind::Main && self.shutdown_blocked.get() {
+                self.send(hwnd, Event::EndSession);
+            }
+            return Some(0);
+        }
         if msg == WM_WINDOWPOSCHANGED {
             if self.kind == Kind::Main {
                 self.track_normal(hwnd);
@@ -3656,6 +3706,45 @@ mod tests {
             events.borrow().as_slice(),
             [Event::History(true), Event::History(false)]
         );
+        drop(window);
+        pump_until(|| true);
+    }
+
+    /// TD-0009 A5.5: while a shutdown block reason is set, `WM_QUERYENDSESSION` is answered FALSE
+    /// and a session that ends anyway is an `EndSession` event; cleared, the session may end.
+    #[test]
+    fn a_shutdown_block_refuses_the_end_of_the_session_until_cleared() {
+        let (window, events, _) = open(0);
+        let hwnd = window.hwnd;
+        let block = |reason: Option<&str>| {
+            // SAFETY: this test's window, on its thread.
+            unsafe {
+                with_state(hwnd, |state| {
+                    let mut cx = WindowCx {
+                        hwnd,
+                        state,
+                        surface: Surface::Main,
+                    };
+                    cx.block_shutdown(reason);
+                    cx.shutdown_blocked()
+                })
+            }
+        };
+        // SAFETY: messages to this test's live window.
+        let query = || unsafe { SendMessageW(hwnd, WM_QUERYENDSESSION, 0, 0) };
+        assert_eq!(query(), 1, "nothing blocks it");
+        assert_eq!(block(Some("A job is running")), Some(true));
+        assert_eq!(query(), 0, "a job runs");
+        events.borrow_mut().clear();
+        // SAFETY: as above.
+        unsafe { SendMessageW(hwnd, WM_ENDSESSION, 1, 0) };
+        assert_eq!(events.borrow().as_slice(), [Event::EndSession]);
+        assert_eq!(block(None), Some(false));
+        assert_eq!(query(), 1, "cleared");
+        events.borrow_mut().clear();
+        // SAFETY: as above.
+        unsafe { SendMessageW(hwnd, WM_ENDSESSION, 1, 0) };
+        assert!(events.borrow().is_empty(), "nothing to cancel");
         drop(window);
         pump_until(|| true);
     }
