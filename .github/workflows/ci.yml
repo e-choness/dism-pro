@@ -256,9 +256,10 @@ jobs:
           exit $code
       - name: G1 UI gates (startup, idle)
         # TD-0009 §7 against bare_window in this job: U4 startup <= 3x, U6 no timer or paint once
-        # settled, U7 idle working set <= 40 MiB.
+        # settled, U7 idle working set <= 40 MiB; dismpro.exe (from dist/) in each, and its U24 (the
+        # paint that shows the online target) <= 3x bare_window's first frame (TD-0009 A5.7).
         if: ${{ !cancelled() }}
-        timeout-minutes: 10
+        timeout-minutes: 15
         shell: pwsh
         run: ./.github/scripts/ui-gates.ps1 -Bin dist-t3 -Out ui-gates
       - name: G1 reports and popup screenshots

@@ -349,3 +349,25 @@ pub struct WindowOptions<'a> {
     /// Which presenters it may use.
     pub compose: Compose,
 }
+
+/// Shows a modal error message with an OK button and no owner, for a GUI that can't start
+/// (TD-0009 A5.10 item 9: no DirectWrite). Returns once the user dismisses it; does nothing if
+/// a string holds a NUL.
+pub fn error_box(title: &str, text: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    let (Ok(title), Ok(text)) = (
+        crate::wide::WideCString::new(title),
+        crate::wide::WideCString::new(text),
+    ) else {
+        return;
+    };
+    // SAFETY: both strings are NUL-terminated and outlive the call; no owner window is allowed.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        )
+    };
+}

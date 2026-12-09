@@ -7,5 +7,17 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+dpro-app.workspace = true
+# The interim catalog loader, until A7 brings Fluent (roadmap 3.4).
+dpro-cli-fmt.workspace = true
+dpro-core.workspace = true
+dpro-engine.workspace = true
+
+# The window, its toolkit and the state file's admin-only I/O (TD-0009 A5.5).
+[target.'cfg(windows)'.dependencies]
+dpro-ui.workspace = true
+dpro-win = { workspace = true, features = ["gui"] }
+
 [lints]
 workspace = true

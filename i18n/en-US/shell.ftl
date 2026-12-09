@@ -1,0 +1,36 @@
+# dismpro.exe's shell (TD-0009 A5.4). Source locale: en-US (ADR-0005).
+
+## The title bar.
+
+shell-title = DISM Pro
+
+## The target pill: the kind, then the detail.
+
+shell-target-online = This PC
+shell-target-offline = Offline install
+shell-target-image = Mounted image
+shell-target-winpe = This WinPE
+shell-target-detail = { $edition } { $version } · { $path }
+shell-target-none = No Windows found
+shell-target-gone = { $path } is no longer available
+shell-target-arg-invalid = “{ $spec }” isn't a Windows installation DISM Pro can open.
+
+## Pages.
+
+shell-nav-overview = Overview
+
+## Overview: the active target's facts.
+
+shell-fact-edition = Edition
+shell-fact-version = Version
+shell-fact-folder = Windows folder
+shell-fact-unknown = Unknown
+
+## The engine.
+
+shell-engine-busy = DISM Pro is busy. Try again in a moment.
+shell-engine-stopped = DISM Pro's engine stopped. Restart DISM Pro; anything interrupted can be reviewed in Activity.
+
+## Startup.
+
+shell-no-directwrite = DISM Pro can't draw text here because DirectWrite is missing. Use dismpro-cli instead.

@@ -6,6 +6,8 @@
 //! - **first-frame** (U4): from the process's creation time (`GetProcessTimes`) to the end of its
 //!   window's first `WM_PAINT`, with the frame on screen. Writes `first_frame_us=<n>` and exits, so
 //!   teardown is never measured.
+//! - **target** (TD-0009 A5.7 U24): as first-frame, but it ends with the first `WM_PAINT` after
+//!   [`target_shown`], the paint that puts the online target on screen. Writes `target_us=<n>`.
 //! - **idle** (U6, U7): from the first frame, 3 s to settle, then 5 s untouched. Writes the CPU time
 //!   the process used, the messages its loop took (with the timers and paints among them), and its
 //!   working set and private bytes at the end, then exits. A message another process *sends* is
@@ -49,6 +51,8 @@ const WATCH: Duration = Duration::from_secs(5);
 pub enum Kind {
     FirstFrame,
     Idle,
+    /// U24: until the paint after [`target_shown`].
+    Target,
 }
 
 /// `--materials`: the materials a window shows, forced for tests (TD-0009 §6). `bare_window` has
@@ -64,7 +68,7 @@ pub enum ForceMaterials {
 }
 
 /// A probe target's arguments: `[--size WxH] [--materials auto|solid|glass]
-/// [--ui-probe first-frame|idle --probe-out <file>]`.
+/// [--ui-probe first-frame|idle|target --probe-out <file>]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Args {
     /// The client area at 100 % scale, if given.
@@ -114,9 +118,10 @@ impl Args {
                     kind = Some(match value()?.as_str() {
                         "first-frame" => Kind::FirstFrame,
                         "idle" => Kind::Idle,
+                        "target" => Kind::Target,
                         other => {
                             return Err(format!(
-                                "--ui-probe {other}: expected first-frame or idle"
+                                "--ui-probe {other}: expected first-frame, idle or target"
                             ));
                         }
                     });
@@ -137,6 +142,7 @@ impl Args {
 
 static ARMED: OnceLock<(Kind, PathBuf)> = OnceLock::new();
 static FIRST_PAINT: AtomicBool = AtomicBool::new(false);
+static TARGET_SHOWN: AtomicBool = AtomicBool::new(false);
 static MESSAGES: AtomicU64 = AtomicU64::new(0);
 static TIMERS: AtomicU64 = AtomicU64::new(0);
 static PAINTS: AtomicU64 = AtomicU64::new(0);
@@ -179,12 +185,21 @@ pub fn message(msg: u32) {
     };
 }
 
+/// The online target is in the model and its pill is damaged (TD-0009 A5.5): the next `WM_PAINT`
+/// shows it and ends a target probe. One atomic store.
+pub fn target_shown() {
+    TARGET_SHOWN.store(true, Ordering::SeqCst);
+}
+
 /// A `WM_PAINT` was handled and its frame is on screen. The first one ends a first-frame probe and
-/// starts an idle probe's clock.
+/// starts an idle probe's clock; the first after [`target_shown`] ends a target probe.
 pub fn painted() {
     let Some((kind, out)) = ARMED.get() else {
         return;
     };
+    if *kind == Kind::Target && !TARGET_SHOWN.load(Ordering::SeqCst) {
+        return;
+    }
     if FIRST_PAINT.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -192,6 +207,10 @@ pub fn painted() {
         Kind::FirstFrame => {
             let us = since_process_start().as_micros();
             finish(out, &format!("first_frame_us={us} {}\n", presented()));
+        }
+        Kind::Target => {
+            let us = since_process_start().as_micros();
+            finish(out, &format!("target_us={us} {}\n", presented()));
         }
         Kind::Idle => {
             // The watcher sleeps between its two readings, so it adds no wakes of its own.
@@ -347,6 +366,10 @@ mod tests {
             parse(&["--probe-out", "o.txt", "--ui-probe", "first-frame"])
                 .map(|a| a.probe.map(|p| p.0)),
             Ok(Some(Kind::FirstFrame))
+        );
+        assert_eq!(
+            parse(&["--ui-probe", "target", "--probe-out", "o.txt"]).map(|a| a.probe.map(|p| p.0)),
+            Ok(Some(Kind::Target))
         );
     }
 

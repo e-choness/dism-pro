@@ -17,3 +17,14 @@ advapi32.dll                        # registry + token APIs, windows-sys (base W
 dismapi.dll                         # DISM API (base WinPE)
 # Added with agent access (roadmap 2.7): SHA-256 for the broker's peer check and plan fingerprints.
 bcrypt.dll                          # CNG hashing, BCryptHash (base WinPE; run 41677219726)
+# Added with the GUI (roadmap 3.2, TD-0009 §10, ADR-0002): what dismpro.exe's window, text and
+# UI Automation import. Resolved in base WinPE, amd64 and arm64, by S-01 run 41598796130
+# (wtsapi32: run 41589907500).
+user32.dll                          # windows, messages, input (base WinPE)
+gdi32.dll                           # the GDI presenter's DIB canvas (base WinPE)
+dwmapi.dll                          # caption, backdrop and colorization (base WinPE)
+dwrite.dll                          # DirectWrite text (base WinPE)
+wtsapi32.dll                        # session change notifications (base WinPE)
+uiautomationcore.dll                # UI Automation providers, accesskit_windows (base WinPE)
+combase.dll                         # COM for UI Automation (base WinPE)
+oleaut32.dll                        # VARIANT and SAFEARRAY for UI Automation (base WinPE)

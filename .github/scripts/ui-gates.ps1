@@ -157,12 +157,21 @@ raw-API baseline, measured in this job, so it holds on whatever machine the runn
       that keyboard tip stays past ten double-click times with no ToolTipClosed (A4.4), and Esc
       raises it. The events' times are advisory (100 ms).
 
-The probe target is dpro-ui's `shell` example until roadmap 3.2 gives dismpro.exe its shell.
+  U24 Target shown (TD-0009 A5.7, roadmap 3.2 slice 5a): dismpro.exe from process start to the
+      end of the paint that shows the online target (--ui-probe target), median of the rounds,
+      interleaved with bare_window's first frame. Gate: <= 3x bare_window's first frame; advisory:
+      <= 250 ms (doc 04).
+  U25 dismpro.exe's idle working set: U6 and U7's gates on `app`, with the engine's share
+      (app minus shell) reported, advisory <= 6 MiB.
+
+dismpro.exe runs as `app` in U4, U6 and U7 next to dpro-ui's `shell` example. The widget sections
+(U12 and on) stay on the `shell` example until the product has their content (TD-0009 A5.5).
 Results go to annotations and the job summary; the raw reports and screenshots go to -Out, which
 CI keeps as the ui-gates artifact.
 #>
 param(
     [string] $Bin = 'dist-t3',
+    [string] $App = 'dist/x86_64-pc-windows-msvc/dismpro.exe',
     [string] $Out = 'ui-gates',
     [int] $Rounds = 9,
     [string] $Size = '1000x700'
@@ -183,14 +192,15 @@ trap {
 }
 
 $Bin = (Resolve-Path $Bin).Path
+$App = (Resolve-Path $App).Path
 $null = New-Item -ItemType Directory -Force $Out
 $Out = (Resolve-Path $Out).Path
 # The parameters are fixed from here on. PowerShell's names ignore case: Value cells' `$size = ...`
 # once replaced -Size, and the Data table's shell then got `--size '37.0 MB'` and exited.
 # (Set-Variable, not .Options: CI calls the script from another, where parameters are optimized
 # locals whose Options can't be set.)
-Set-Variable -Name Bin, Out, Rounds, Size -Option ReadOnly -Force
-$exe = [ordered]@{ bare = Join-Path $Bin 'bare_window.exe'; shell = Join-Path $Bin 'shell.exe' }
+Set-Variable -Name Bin, App, Out, Rounds, Size -Option ReadOnly -Force
+$exe = [ordered]@{ bare = Join-Path $Bin 'bare_window.exe'; shell = Join-Path $Bin 'shell.exe'; app = $App }
 foreach ($path in $exe.Values) {
     if (-not (Test-Path $path)) { throw "missing $path (docker compose run --rm t3-tools builds it)" }
 }
@@ -199,6 +209,7 @@ $targets = [ordered]@{
     bare  = @{ Path = $exe.bare; Args = @(); Composed = 0 }
     shell = @{ Path = $exe.shell; Args = @(); Composed = 0 }
     glass = @{ Path = $exe.shell; Args = @('--materials', 'glass'); Composed = 1 }
+    app   = @{ Path = $exe.app; Args = @(); Composed = 0 }
 }
 $names = @($targets.Keys)
 $failed = 0
@@ -269,7 +280,7 @@ foreach ($n in $names) {
     $lines += '{0,-6} {1,7:N1} ms  (min {2:N1}, max {3:N1})  {4}' -f $n, (Get-Median $times[$n]), $stats.Minimum, $stats.Maximum, (Format-Presenter $last[$n])
 }
 $ok = $true
-foreach ($n in @('shell', 'glass')) {
+foreach ($n in @('shell', 'glass', 'app')) {
     $ratio = (Get-Median $times[$n]) / (Get-Median $times.bare)
     $want = if ($targets[$n].Composed -eq 1) { 'composition' } else { 'GDI' }
     $lines += '{0,-6} ratio {1:N2}  {2}; presenter {3} in every run  {4}' -f $n, $ratio, (Format-Verdict ($ratio -le 3)), $want, (Format-Verdict $presenterOk[$n])
@@ -292,7 +303,7 @@ foreach ($n in $names) {
         $n, ($r.idle_cpu_us / 1000), $r.messages, $r.timers, $r.paints, ($r.working_set_kib / 1024), ($r.private_kib / 1024), (Format-Presenter $r)
 }
 $ok = $true
-foreach ($n in @('shell', 'glass')) {
+foreach ($n in @('shell', 'glass', 'app')) {
     $r = $idle[$n]
     $quiet = $r.timers -eq 0 -and $r.paints -eq 0
     $small = $r.working_set_kib -le 40 * 1024
@@ -304,6 +315,42 @@ foreach ($n in @('shell', 'glass')) {
     $ok = $ok -and $quiet -and $small -and $presenterOk[$n]
 }
 Publish 'U6, U7 idle' $lines $ok
+if (-not $ok) { $failed++ }
+
+# U24 target shown, U25 (TD-0009 A5.7) --------------------------------------------------------------
+# dismpro.exe from process start to the paint that shows the online target, interleaved with
+# bare_window's first frame; round 0 warms the cache and is discarded.
+$shown = [Collections.Generic.List[double]]::new()
+$bareFirst = [Collections.Generic.List[double]]::new()
+$lastShown = $null
+for ($round = 0; $round -le $Rounds; $round++) {
+    $order = if ($round % 2) { @('bare', 'app') } else { @('app', 'bare') }
+    foreach ($n in $order) {
+        if ($n -eq 'bare') {
+            $r = Invoke-Probe 'bare' 'first-frame'
+            if ($round -gt 0) { $bareFirst.Add($r.first_frame_us / 1000) }
+        } else {
+            $r = Invoke-Probe 'app' 'target'
+            $lastShown = $r
+            if ($round -gt 0) { $shown.Add($r.target_us / 1000) }
+        }
+        Start-Sleep -Milliseconds 300
+    }
+}
+$median = Get-Median $shown
+$ratio = $median / (Get-Median $bareFirst)
+$stats = $shown | Measure-Object -Minimum -Maximum
+$ok = $ratio -le 3
+$lines = @("dismpro.exe, process start to the paint that shows the online target at $Size, median of $Rounds rounds interleaved with bare_window's first frame (gate: <= 3x; advisory: <= 250 ms)")
+$lines += 'app    {0,7:N1} ms  (min {1:N1}, max {2:N1})  {3}' -f $median, $stats.Minimum, $stats.Maximum, (Format-Presenter $lastShown)
+$lines += 'bare   {0,7:N1} ms  (first frame)' -f (Get-Median $bareFirst)
+$lines += 'U24 ratio {0:N2}  {1}' -f $ratio, (Format-Verdict $ok)
+if ($median -gt 250) { $lines += 'advisory: over 250 ms (doc 04)' }
+# U25: U7's gate on dismpro.exe above; the engine's share is what it adds to the shell example.
+$share = ($idle.app.working_set_kib - $idle.shell.working_set_kib) / 1024
+$lines += 'U25 working set {0:N1} MiB (gated above as U7 on app); engine share {1:N1} MiB vs shell, advisory <= 6 MiB' -f ($idle.app.working_set_kib / 1024), $share
+if ($share -gt 6) { $lines += 'advisory: the engine share is over 6 MiB' }
+Publish 'U24 target shown, U25' $lines $ok
 if (-not $ok) { $failed++ }
 
 # U12 UI Automation --------------------------------------------------------------------------------
