@@ -227,9 +227,16 @@ amendment).
       above waits for `opens`, so a node opens once until it closes. A closed event is raised as
       before and `closes` forgets the id: a menu read before the adapter was active (no opened
       event, see the placeholder above) still closes. A removed node is forgotten as open even if
-      a client no longer sees it, since its id may come back. Spike run 45518426068 (G1, real Windows)
-      heard MenuOpened and ToolTipOpened twice at every reopen of a kept popup window, and once
-      at a first open.
+      a client no longer sees it, since its id may come back.
+    - **None while the window is hidden** (`Context::opens` asks `IsWindowVisible`). G1 on real
+      Windows (spike runs 45518426068 and 48353534289) heard MenuOpened and ToolTipOpened once at
+      a popup window's first open, where this adapter raises none (its tree answers UI
+      Automation's first ask), and twice at every reopen, with or without the once-per-open
+      rule: UI Automation raises the opened event itself as the window shows. dpro-win syncs a
+      popup's tree before showing it, so the adapter sees the menu added while the window is
+      hidden and leaves the event to UI Automation. A menu or tooltip added to a window already
+      shown (a tip for another node) is still raised here. Closed events stay the adapter's:
+      G1 heard each once.
     - **Limit:** like upstream's dialogs, the filter is asked of the node alone. A menu under a
       hidden node would raise the pair as it's added and removed. DISM Pro's menus are their
       popup window's only child, never under a hidden node.

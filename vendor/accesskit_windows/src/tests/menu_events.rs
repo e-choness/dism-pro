@@ -175,10 +175,25 @@ fn update(popup: Option<(Role, NodeId)>, hidden: bool) -> TreeUpdate {
 /// ask has activated it: answered with `initial`, or with a placeholder if it's `None`. The
 /// answer isn't handed to anyone, as 7b's `notify.rs` does.
 fn with_adapter(initial: Option<TreeUpdate>, f: impl FnOnce(&mut crate::Adapter)) {
+    with_adapter_in(true, initial, f);
+}
+
+/// As [`with_adapter`], in a window `shown` or left hidden. A hidden window's opened events are
+/// UI Automation's, raised as it shows, so the adapter raises none there.
+fn with_adapter_in(
+    shown: bool,
+    initial: Option<TreeUpdate>,
+    f: impl FnOnce(&mut crate::Adapter),
+) {
     let _lock = MUTEX
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let window = create_window("Menu events test", Initial(None), NullActionHandler).unwrap();
+    if shown {
+        // SAFETY: the window is this thread's; showing it without activation changes nothing
+        // the tests read but its visibility.
+        let _ = unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+    }
     {
         // SAFETY: the harness's window procedure set this window's state at WM_NCCREATE, and it
         // lives until WM_DESTROY, below.
@@ -308,6 +323,20 @@ fn a_tooltip_added_opens_and_removed_closes_on_its_platform_node() {
         UIA_ToolTipClosedEventId,
         TIP,
     );
+}
+
+#[test]
+fn a_hidden_window_leaves_opened_to_ui_automation_and_still_closes() {
+    // A popup window's tree is synced before it shows (dpro-win), and UI Automation raises the
+    // opened event as it shows: spike runs 45518426068 and 48353534289 heard it twice otherwise.
+    with_adapter_in(false, Some(window(None, false)), |adapter| {
+        let mut seen = Vec::new();
+        for popup in [Some((Role::Menu, POPUP)), None] {
+            let events = raised(adapter.update_if_active(|| update(popup, false)));
+            seen.extend(ids(&open_close(&events)));
+        }
+        assert_eq!(seen, [UIA_MenuClosedEventId.0]);
+    });
 }
 
 #[test]

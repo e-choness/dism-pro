@@ -303,6 +303,12 @@ impl State {
         );
         // SAFETY: as above. WM_SIZE comes back through the procedure, and the handler hears it.
         unsafe { SetWindowPos(hwnd, HWND_TOP, rect.x0, rect.y0, w, h, SWP_NOACTIVATE) };
+        // A client that knows the window gets its new tree while it's still hidden, so the
+        // adapter leaves a menu's or a tooltip's opened event to UI Automation, which raises it as
+        // the window shows (PATCHES.md, 12 and 13: spike runs 45518426068 and 48353534289 heard
+        // it twice at every reopen).
+        // SAFETY: as above.
+        unsafe { with_state(hwnd, State::a11y_sync) };
         self.popups.set_shown(kind, true);
         if matches!(kind, PopupKind::Tooltip | PopupKind::Toast) {
             // SAFETY: as above.
