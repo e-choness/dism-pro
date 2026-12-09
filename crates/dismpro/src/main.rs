@@ -50,7 +50,7 @@ mod win {
         platform::{self, DirectWrite, Host},
     };
     use dpro_win::gui::{
-        self, Compose, WindowOptions,
+        self, Compose, WindowOptions, WindowPlacement,
         probe::{self, ForceMaterials},
     };
 
@@ -111,6 +111,15 @@ mod win {
             // `platform::run` decides.
             compose: Compose::Never,
             custom_frame: true,
+            // Where it was closed, unless `--size` (G1) asks for a size.
+            placement: prefs
+                .placement
+                .filter(|_| probe_args.size.is_none())
+                .map(|p| WindowPlacement {
+                    normal: p.normal,
+                    maximized: p.maximized,
+                    dpi: p.dpi,
+                }),
         };
         let model = Shell::new(App::new(prefs, winpe), bridge, strings);
         match platform::run(&options, Host::new(model, Box::new(text), glass)) {

@@ -14,7 +14,7 @@ use dpro_app::{
     command::{self, Accel, AccelKey, EntryRef},
     engine::{EngineEvent, TargetRow},
     palette::{PaletteEntry, PaletteVm},
-    prefs::{Glass, ThemePref},
+    prefs::{Glass, Placement, ThemePref},
     targets::PillState,
 };
 use dpro_cli_fmt::messages::Messages;
@@ -26,7 +26,7 @@ use dpro_ui::{
     views::shell::{self as shell_view, PaletteText, Part, ShellText, view},
 };
 use dpro_win::gui::{
-    NcHit, WindowCmd,
+    NcHit, WindowCmd, WindowPlacement,
     file_dialog::{Pick, PickMode, Picked},
     probe,
 };
@@ -460,6 +460,19 @@ impl Model for Shell {
     /// A disk, a VHD or media came or went: discovery runs again, keeping the targets' keys.
     fn volumes_changed(&mut self) {
         self.update(Msg::Target(TargetMsg::Refresh));
+    }
+
+    /// The window closes: its placement is saved, so it opens there next time.
+    fn closing(&mut self, p: WindowPlacement) {
+        let placement = Placement {
+            normal: p.normal,
+            maximized: p.maximized,
+            dpi: p.dpi,
+        };
+        if self.app.prefs.placement != Some(placement) {
+            self.app.prefs.placement = Some(placement);
+            state::save(&self.app.prefs).ok();
+        }
     }
 
     /// Settings › Appearance's theme.

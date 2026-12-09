@@ -239,6 +239,10 @@ pub trait Model {
         true
     }
 
+    /// The window is closing, at `placement`: the model may save it, to open there next time
+    /// ([`WindowOptions::placement`](gui::WindowOptions::placement), TD-0009 A5.5).
+    fn closing(&mut self, _placement: gui::WindowPlacement) {}
+
     /// What the node keyed `key` is in a custom title bar ([`WindowOptions::custom_frame`]): the
     /// drag area, or a caption button. Asked on every `WM_NCHITTEST`, from the deepest node under
     /// the point up to the first interactive one; `None` for most keys. By default, none, and
@@ -515,6 +519,17 @@ impl<P: Model> Host<P> {
         }
     }
 
+    /// The user asked to close: if the model lets it, it hears the placement and the window
+    /// closes (`None`, nothing more to do); otherwise it stays open.
+    fn close_asked(&mut self, cx: &mut WindowCx<'_>) -> Option<bool> {
+        if !self.model.close_requested() {
+            return Some(true);
+        }
+        self.model.closing(cx.placement());
+        cx.close();
+        None
+    }
+
     /// Dispatches `input` and updates the model with the messages it produced.
     fn input(&mut self, input: Input) -> bool {
         let used = self.ui.dispatch(input, &mut self.msgs);
@@ -775,11 +790,7 @@ impl<P: Model> Host<P> {
                 true
             }
             // The model may keep the window open, to ask first (TD-0009 A5.5: a running job).
-            Event::Close if self.model.close_requested() => {
-                cx.close();
-                return None;
-            }
-            Event::Close => true,
+            Event::Close => return self.close_asked(cx),
         };
         Some(used)
     }
@@ -1555,6 +1566,7 @@ mod tests {
             min_size: (100, 100),
             compose: Compose::Never,
             custom_frame: false,
+            placement: None,
         };
         // Its first event (before the window returns) frames, and the frame hands the pick over.
         let window = Window::new(&options, Box::new(host)).expect("a window");

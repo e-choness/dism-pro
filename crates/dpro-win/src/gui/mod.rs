@@ -394,6 +394,22 @@ pub struct WindowOptions<'a> {
     /// the sides and bottom keep the system's resize borders, and [`Handler::hit_test`] says
     /// where the caption and its buttons are.
     pub custom_frame: bool,
+    /// Where the window was last closed ([`WindowCx::placement`]): it opens there again if a
+    /// 100 × 52 epx strip of its title bar would lie in a monitor's work area, scaled if that
+    /// monitor's DPI changed, and maximized if it was. Otherwise, or `None`, at `size` where
+    /// Windows puts it (TD-0009 A5.5).
+    pub placement: Option<WindowPlacement>,
+}
+
+/// A main window's last normal-state rectangle and whether it was maximized (TD-0009 A5.3,
+/// A5.5): the rectangle the window tracks from `WM_WINDOWPOSCHANGED` in screen coordinates,
+/// physical pixels at `dpi`, never `rcNormalPosition`, which is in workspace coordinates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WindowPlacement {
+    /// Left, top, right, bottom: the window's rectangle, its frame included.
+    pub normal: [i32; 4],
+    pub maximized: bool,
+    pub dpi: u16,
 }
 
 /// Shows a modal error message with an OK button and no owner, for a GUI that can't start

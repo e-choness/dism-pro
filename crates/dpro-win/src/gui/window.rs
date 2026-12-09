@@ -102,7 +102,7 @@ use windows_sys::{
 
 use super::{
     Backdrop, Cursor, Event, Frame, Handler, Mods, NcHit, PointPx, PopupKind, Presenter, Realized,
-    RectPx, SizePx, Surface, WindowCmd, WindowOptions,
+    RectPx, SizePx, Surface, WindowCmd, WindowOptions, WindowPlacement,
     a11y::{Initial, Realizing, Requests, ToUiThread, WM_APP_A11Y, WM_APP_REALIZE},
     clipboard,
     compose::{Composer, Device, Gpu, Rects, after_loss},
@@ -142,6 +142,8 @@ const WM_APPCOMMAND: u32 = 0x0319;
 /// `APPCOMMAND_BROWSER_BACKWARD` and `_FORWARD`, in `WM_APPCOMMAND`'s high word.
 const APPCOMMAND_BROWSER_BACKWARD: usize = 1;
 const APPCOMMAND_BROWSER_FORWARD: usize = 2;
+/// `WM_WINDOWPOSCHANGED`: the window moved or was sized.
+const WM_WINDOWPOSCHANGED: u32 = 0x0047;
 
 /// `uxtheme.h`'s `MARGINS`, which windows-sys also files under `Win32_UI_Controls`.
 #[repr(C)]
@@ -164,6 +166,8 @@ unsafe extern "system" {
 pub struct Window {
     hwnd: HWND,
     life: Rc<Cell<Life>>,
+    /// It opens maximized: its saved placement was ([`WindowOptions::placement`]).
+    maximize: bool,
     /// Tests: one test's windows at a time.
     #[cfg(test)]
     _serial: serial::Serial,
@@ -323,31 +327,18 @@ impl Window {
             }
             return Err(error.into());
         }
-        let window = Self {
+        let mut window = Self {
             hwnd,
             life,
+            maximize: false,
             #[cfg(test)]
             _serial: serial,
         };
-        // SAFETY: hwnd is live.
-        let dpi = unsafe { GetDpiForWindow(hwnd) };
-        if dpi != 0 && dpi != system_dpi {
-            // It opened on a monitor whose scale isn't the primary's.
-            let (w, h) = outer_size(options.size, dpi, custom);
-            // SAFETY: hwnd is live; WM_SIZE comes back through the procedure.
-            unsafe {
-                SetWindowPos(
-                    hwnd,
-                    null_mut(),
-                    0,
-                    0,
-                    w,
-                    h,
-                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            };
-        }
+        let maximize = place(hwnd, options, system_dpi);
         frame_changed(hwnd, custom);
+        // SAFETY: hwnd is this thread's window of our class.
+        unsafe { with_state(hwnd, |s| s.track_normal(hwnd)) };
+        window.maximize = maximize;
         // WM_SIZE may not have come during creation.
         // SAFETY: hwnd is this thread's window of our class.
         unsafe { with_state(hwnd, |s| s.sync_size(hwnd)) };
@@ -382,11 +373,18 @@ impl Window {
         Ok(Made::Window(window))
     }
 
-    /// Shows the window; its first frame paints once the loop runs.
+    /// Shows the window, maximized if its saved placement was; its first frame paints once the
+    /// loop runs.
     pub fn show(&self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWMAXIMIZED;
         if self.life.get() == Life::Alive {
+            let how = if self.maximize {
+                SW_SHOWMAXIMIZED
+            } else {
+                SW_SHOWNORMAL
+            };
             // SAFETY: hwnd is live.
-            unsafe { ShowWindow(self.hwnd, SW_SHOWNORMAL) };
+            unsafe { ShowWindow(self.hwnd, how) };
         }
     }
 
@@ -571,6 +569,17 @@ impl WindowCx<'_> {
         unsafe { IsZoomed(self.hwnd) != 0 }
     }
 
+    /// The main window's placement now: its last normal rectangle, whether it's maximized, and
+    /// its DPI. Saved at close, it's where [`WindowOptions::placement`] opens it next time.
+    #[must_use]
+    pub fn placement(&self) -> WindowPlacement {
+        WindowPlacement {
+            normal: self.state.normal.get(),
+            maximized: self.is_maximized(),
+            dpi: u16::try_from(self.state.dpi.get()).unwrap_or(96),
+        }
+    }
+
     /// The main window's DPI; 96 is 100 %.
     #[must_use]
     pub fn dpi(&self) -> u32 {
@@ -687,6 +696,9 @@ struct State {
     close: Cell<bool>,
     /// The handler draws the title bar ([`WindowOptions::custom_frame`]); never a popup.
     custom_frame: bool,
+    /// The last normal-state window rectangle, in screen pixels (TD-0009 A5.5): what
+    /// [`WindowCx::placement`] saves. A main window's alone.
+    normal: Cell<[i32; 4]>,
     /// `TrackMouseEvent` will send `WM_NCMOUSELEAVE`: the pointer came over a caption button.
     nc_tracking: Cell<bool>,
     /// The handler last heard the pointer over a caption button.
@@ -846,6 +858,7 @@ impl State {
             },
             close: Cell::new(false),
             custom_frame: false,
+            normal: Cell::new([0; 4]),
             nc_tracking: Cell::new(false),
             nc_over: Cell::new(false),
             tracking: Cell::new(false),
@@ -1265,7 +1278,9 @@ impl State {
                 }
                 return used;
             }
-            WM_APPCOMMAND | WM_DEVICECHANGE => return self.device(hwnd, msg, wp, lp),
+            WM_APPCOMMAND | WM_DEVICECHANGE | WM_WINDOWPOSCHANGED => {
+                return self.device(hwnd, msg, wp, lp);
+            }
             WM_NCMOUSELEAVE => {
                 self.nc_tracking.set(false);
                 if self.nc_over.replace(false) && !self.pressed.get() {
@@ -1278,9 +1293,16 @@ impl State {
         Some(0)
     }
 
-    /// `WM_APPCOMMAND` (the mouse's back and forward buttons) and `WM_DEVICECHANGE` (a volume came
-    /// or went, the main window's alone).
+    /// `WM_APPCOMMAND` (the mouse's back and forward buttons), `WM_DEVICECHANGE` (a volume came
+    /// or went) and `WM_WINDOWPOSCHANGED` (the normal rectangle to save): the last two the main
+    /// window's alone. `WM_WINDOWPOSCHANGED` goes on to `DefWindowProc`, which sends `WM_SIZE`.
     fn device(&self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        if msg == WM_WINDOWPOSCHANGED {
+            if self.kind == Kind::Main {
+                self.track_normal(hwnd);
+            }
+            return None;
+        }
         if msg == WM_APPCOMMAND {
             let back = browser_history(lp)?;
             return (self.send(hwnd, Event::History(back)) == Some(true)).then_some(1);
@@ -1289,6 +1311,25 @@ impl State {
             self.send(hwnd, Event::Volumes);
         }
         None
+    }
+
+    /// Keeps the window's rectangle while it's neither minimized nor maximized.
+    fn track_normal(&self, hwnd: HWND) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic};
+        // SAFETY: hwnd is live.
+        if unsafe { IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 } {
+            return;
+        }
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: hwnd is live; r is a valid out pointer.
+        if unsafe { GetWindowRect(hwnd, &raw mut r) } != 0 {
+            self.normal.set([r.left, r.top, r.right, r.bottom]);
+        }
     }
 
     /// The character a `WM_CHAR` code unit completes: a surrogate pair's first half waits for its
@@ -2107,6 +2148,87 @@ fn hit_code(code: u32) -> LRESULT {
     LRESULT::try_from(code).unwrap_or(0)
 }
 
+/// Sizes a new window for its monitor's DPI, then moves it to its saved placement if that's on
+/// screen. Returns whether it should open maximized.
+fn place(hwnd: HWND, options: &WindowOptions<'_>, system_dpi: u32) -> bool {
+    // SAFETY: hwnd is live.
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi != 0 && dpi != system_dpi {
+        // It opened on a monitor whose scale isn't the primary's.
+        let (w, h) = outer_size(options.size, dpi, options.custom_frame);
+        let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+        // SAFETY: hwnd is live; WM_SIZE comes back through the procedure.
+        unsafe { SetWindowPos(hwnd, null_mut(), 0, 0, w, h, flags) };
+    }
+    options
+        .placement
+        .is_some_and(|p| restore(hwnd, p) && p.maximized)
+}
+
+/// Moves a new window to `p`'s rectangle if a 100 × 52 epx strip of its title bar lies in the
+/// work area of the monitor there, then scales its size if that monitor's DPI isn't `p.dpi`
+/// (TD-0009 A5.5). Returns whether it moved; a placement off every monitor is ignored.
+fn restore(hwnd: HWND, p: WindowPlacement) -> bool {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect,
+    };
+    let [left, top, right, bottom] = p.normal;
+    let (w, h) = (right.saturating_sub(left), bottom.saturating_sub(top));
+    if w <= 0 || h <= 0 || p.dpi == 0 {
+        return false;
+    }
+    let rect = RECT {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    // SAFETY: rect is valid for the call.
+    let monitor = unsafe { MonitorFromRect(&raw const rect, MONITOR_DEFAULTTONULL) };
+    if monitor.is_null() {
+        return false;
+    }
+    let mut info = MONITORINFO {
+        cbSize: u32::try_from(size_of::<MONITORINFO>()).unwrap_or(0),
+        rcMonitor: rect,
+        rcWork: rect,
+        dwFlags: 0,
+    };
+    // SAFETY: monitor is a live handle, and info's size is set.
+    if unsafe { GetMonitorInfoW(monitor, &raw mut info) } == 0 {
+        return false;
+    }
+    let work = info.rcWork;
+    if !bar_shows(
+        p.normal,
+        p.dpi,
+        [work.left, work.top, work.right, work.bottom],
+    ) {
+        return false;
+    }
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    // SAFETY: hwnd is live; WM_SIZE (and WM_DPICHANGED) come back through the procedure.
+    unsafe { SetWindowPos(hwnd, null_mut(), left, top, w, h, flags) };
+    // SAFETY: hwnd is live.
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi != 0 && dpi != u32::from(p.dpi) {
+        let scale =
+            |v: i32| i32::try_from(i64::from(v) * i64::from(dpi) / i64::from(p.dpi)).unwrap_or(v);
+        // SAFETY: as above.
+        unsafe { SetWindowPos(hwnd, null_mut(), left, top, scale(w), scale(h), flags) };
+    }
+    true
+}
+
+/// Whether a window at `normal`, in screen pixels at `dpi`, has a strip of its title bar 100 epx
+/// wide and 52 epx tall inside `work`.
+fn bar_shows(normal: [i32; 4], dpi: u16, work: [i32; 4]) -> bool {
+    let epx = |v: i64| v * i64::from(dpi) / 96;
+    let [left, top, right, _] = normal.map(i64::from);
+    let [wl, wt, wr, wb] = work.map(i64::from);
+    right.min(wr) - left.max(wl) >= epx(100) && top >= wt && top + epx(52) <= wb
+}
+
 /// Back (`true`) or Forward, if a `WM_APPCOMMAND` is `APPCOMMAND_BROWSER_BACKWARD` or `_FORWARD`.
 /// The window answers TRUE when the handler used it; otherwise `DefWindowProc` offers it to the
 /// parent.
@@ -2310,6 +2432,14 @@ mod tests {
     }
 
     fn open_with(frames: u32, compose: Compose) -> (Window, Log, Rc<Cell<u32>>) {
+        open_placed(frames, compose, None)
+    }
+
+    fn open_placed(
+        frames: u32,
+        compose: Compose,
+        placement: Option<WindowPlacement>,
+    ) -> (Window, Log, Rc<Cell<u32>>) {
         let events = Rc::new(RefCell::new(Vec::new()));
         let paints = Rc::new(Cell::new(0));
         let handler = Recorder {
@@ -2323,6 +2453,7 @@ mod tests {
             min_size: (100, 100),
             compose,
             custom_frame: false,
+            placement,
         };
         let window = Window::new(&options, Box::new(handler)).expect("a window");
         (window, events, paints)
@@ -2677,6 +2808,7 @@ mod tests {
             min_size: (100, 100),
             compose: Compose::Never,
             custom_frame: false,
+            placement: None,
         };
         let window = Window::new(&options, Box::new(handler)).expect("a window");
         // UiaRootObjectId, as a UI Automation client's first request sends it.
@@ -2782,6 +2914,7 @@ mod tests {
             min_size: (100, 100),
             compose: Compose::Never,
             custom_frame: false,
+            placement: None,
         };
         let window = Window::new(&options, Box::new(handler)).expect("a window");
         // Events before any client asked don't ask the handler for its tree.
@@ -2834,6 +2967,7 @@ mod tests {
             min_size: (100, 100),
             compose: Compose::Never,
             custom_frame: false,
+            placement: None,
         };
         let window = Window::new(&options, Box::new(handler)).expect("a window");
         // An event before any client asked: the handler isn't asked, and the notice waits.
@@ -3007,6 +3141,7 @@ mod tests {
             min_size: (100, 100),
             compose: Compose::Never,
             custom_frame: false,
+            placement: None,
         };
         let window = Window::new(&options, Box::new(Shaped(Rc::clone(&shape)))).expect("a window");
         let hwnd = window.hwnd;
@@ -3120,6 +3255,7 @@ mod tests {
             min_size: (100, 100),
             compose: Compose::Never,
             custom_frame: false,
+            placement: None,
         };
         let window = Window::new(&options, Box::new(handler)).expect("a window");
         (window, log)
@@ -3372,6 +3508,7 @@ mod tests {
             min_size: (100, 100),
             compose: Compose::Never,
             custom_frame: true,
+            placement: None,
         };
         let window = Window::new(&options, Box::new(handler)).expect("a window");
         let hwnd = window.hwnd;
@@ -3518,6 +3655,74 @@ mod tests {
         assert_eq!(
             events.borrow().as_slice(),
             [Event::History(true), Event::History(false)]
+        );
+        drop(window);
+        pump_until(|| true);
+    }
+
+    /// TD-0009 A5.5: a saved placement is kept only if a 100 × 52 epx strip of the bar lies in
+    /// the work area.
+    #[test]
+    fn a_bar_shows_only_inside_the_work_area() {
+        let work = [0, 0, 1920, 1040];
+        assert!(bar_shows([100, 100, 900, 700], 96, work));
+        assert!(!bar_shows([100, -10, 900, 700], 96, work), "above the top");
+        assert!(
+            !bar_shows([100, 1000, 900, 1600], 96, work),
+            "below the bottom"
+        );
+        assert!(
+            !bar_shows([1850, 100, 2600, 700], 96, work),
+            "70 px on screen"
+        );
+        assert!(bar_shows([1820, 100, 2600, 700], 96, work));
+        assert!(
+            !bar_shows([1820, 100, 2600, 700], 192, work),
+            "100 epx is 200 px at 200 %"
+        );
+    }
+
+    /// TD-0009 A5.5: a window opens at its saved rectangle, tracks it while normal, and opens
+    /// maximized if it was; a rectangle off every monitor is ignored.
+    #[test]
+    fn a_saved_placement_is_where_it_opens_and_one_off_screen_is_not() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        let rect_of = |hwnd: HWND| {
+            let mut r = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            // SAFETY: a live test window; r is a valid out pointer.
+            unsafe { GetWindowRect(hwnd, &raw mut r) };
+            [r.left, r.top, r.right, r.bottom]
+        };
+        // SAFETY: no preconditions.
+        let dpi = u16::try_from(unsafe { GetDpiForSystem() }).unwrap();
+        let saved = WindowPlacement {
+            normal: [60, 60, 560, 460],
+            maximized: true,
+            dpi,
+        };
+        let (window, _, _) = open_placed(0, Compose::Never, Some(saved));
+        assert_eq!(rect_of(window.hwnd), saved.normal);
+        assert!(window.maximize, "it opens maximized, as it was");
+        // SAFETY: the test's live window, on this thread.
+        let tracked = unsafe { with_state(window.hwnd, |s| s.normal.get()) };
+        assert_eq!(tracked, Some(saved.normal));
+        drop(window);
+        pump_until(|| true);
+        let off = WindowPlacement {
+            normal: [-30_000, -30_000, -29_500, -29_600],
+            maximized: true,
+            dpi,
+        };
+        let (window, _, _) = open_placed(0, Compose::Never, Some(off));
+        assert_ne!(rect_of(window.hwnd), off.normal);
+        assert!(
+            !window.maximize,
+            "an ignored placement isn't maximized either"
         );
         drop(window);
         pump_until(|| true);
