@@ -55,7 +55,7 @@ use crate::{
     error::CliError,
     json::{PackageJson, hresult},
     out,
-    run::{self, Resolved},
+    run::{self, Resolved, ResolvedExt},
 };
 
 /// Plans kept in memory; the oldest goes first (TD-0013 §15).
@@ -245,13 +245,13 @@ impl BrokerTools {
         let m = Arc::clone(&self.m);
         self.on_dism(move |dism: &mut Dism| -> Result<Value, CallError> {
             let fail = |e: CliError| failed(&e, &m);
-            let t = Resolved::new(&target.sel).map_err(fail)?;
+            let t = run::resolve(&target.sel).map_err(fail)?;
             // Registry first: DISM loads an offline image's hives itself.
             let facts = t.facts();
             let (reasons, dirty) = t.reboot_reasons().map_err(fail)?;
             let (free, total) = system::disk_space(&t.volume_root).map_err(|e| fail(e.into()))?;
             let api = dism.api().map_err(fail)?;
-            let session = t.open(api).map_err(fail)?;
+            let session = t.open(api).map_err(|e| fail(e.into()))?;
             let code = session
                 .check_health(false, quiet())
                 .map_err(|e| fail(e.into()))?;
@@ -287,9 +287,9 @@ impl BrokerTools {
         let m = Arc::clone(&self.m);
         self.on_dism(move |dism: &mut Dism| -> Result<Value, CallError> {
             let fail = |e: CliError| failed(&e, &m);
-            let t = Resolved::new(&target.sel).map_err(fail)?;
+            let t = run::resolve(&target.sel).map_err(fail)?;
             let api = dism.api().map_err(fail)?;
-            let session = t.open(api).map_err(fail)?;
+            let session = t.open(api).map_err(|e| fail(e.into()))?;
             let (state, log, rows) =
                 run::check_health(&session, &t, false, quiet(), &m).map_err(fail)?;
             let preview = preview(&rows)?;
@@ -316,7 +316,7 @@ impl BrokerTools {
     /// ([`run::health_log`]), newest first.
     fn diagnose(&self, target: &Target, list: &ListArgs) -> Result<Value, CallError> {
         let fail = |e: &CliError| failed(e, &self.m);
-        let t = Resolved::new(&target.sel).map_err(|e| fail(&e))?;
+        let t = run::resolve(&target.sel).map_err(|e| fail(&e))?;
         let (log, file) = run::health_log(&t).map_err(|e| fail(&e))?;
         let read = recent_findings(&log, file, DIAGNOSE_WINDOW)
             .map_err(|e| fail(&CliError::io_at(&log, &e)))?;
@@ -347,7 +347,7 @@ impl BrokerTools {
         let m = Arc::clone(&self.m);
         self.on_dism(move |dism: &mut Dism| -> Result<Value, CallError> {
             let fail = |e: CliError| failed(&e, &m);
-            let t = Resolved::new(&target.sel).map_err(fail)?;
+            let t = run::resolve(&target.sel).map_err(fail)?;
             let (rows, read_at) = dism.packages(&t).map_err(fail)?;
             let mut v = page(&rows, &list)?;
             v.insert("target".into(), json!(target.shown));
@@ -358,7 +358,7 @@ impl BrokerTools {
 
     /// Journaled jobs, newest first.
     fn journal(&self, target: &Target, list: &ListArgs) -> Result<Value, CallError> {
-        let t = Resolved::new(&target.sel).map_err(|e| failed(&e, &self.m))?;
+        let t = run::resolve(&target.sel).map_err(|e| failed(&e, &self.m))?;
         let dir = paths::journal_dir(&t.volume_root);
         let entries =
             journal::list(&dir).map_err(|e| failed(&CliError::io_at(&dir, &e), &self.m))?;
@@ -380,7 +380,7 @@ impl BrokerTools {
         let shown = target.shown.clone();
         let made = self.on_dism(move |dism: &mut Dism| -> Result<Made, CallError> {
             let fail = |e: CliError| failed(&e, &m);
-            let t = Resolved::new(&target.sel).map_err(fail)?;
+            let t = run::resolve(&target.sel).map_err(fail)?;
             let path = paths::journal_file(&t.volume_root, job);
             if !path.is_file() {
                 return Err(CallError::Invalid(format!(
@@ -417,7 +417,7 @@ impl BrokerTools {
         let m = Arc::clone(&self.m);
         let shown = target.shown.clone();
         let made = self.on_dism(move |_: &mut Dism| -> Result<Made, CallError> {
-            let t = Resolved::new(&target.sel).map_err(|e| failed(&e, &m))?;
+            let t = run::resolve(&target.sel).map_err(|e| failed(&e, &m))?;
             let (target_id, os_build) = t.identity();
             let restore = health::RestoreArgs {
                 sources,

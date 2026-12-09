@@ -47,6 +47,43 @@ pub fn edition(reg: &impl RegistryView) -> Option<String> {
     }
 }
 
+/// What a target's registry says about it: identity and edition from one read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Facts {
+    pub target_id: TargetId,
+    pub os_build: OsBuild,
+    pub edition: Option<String>,
+}
+
+impl Facts {
+    /// The facts of a target whose registry couldn't be read (CAVEATS.md §9).
+    pub const UNKNOWN: Self = Self {
+        target_id: UNKNOWN_TARGET,
+        os_build: UNKNOWN_BUILD,
+        edition: None,
+    };
+
+    /// Reads identity and edition; values that are missing read as unknown.
+    #[must_use]
+    pub fn read(reg: &impl RegistryView) -> Self {
+        Self {
+            target_id: target_id(reg).unwrap_or(UNKNOWN_TARGET),
+            os_build: os_build(reg).unwrap_or(UNKNOWN_BUILD),
+            edition: edition(reg),
+        }
+    }
+}
+
+/// The identity of a target whose registry couldn't be read.
+pub const UNKNOWN_TARGET: TargetId = TargetId([0; 16]);
+/// The build of a target whose registry couldn't be read.
+pub const UNKNOWN_BUILD: OsBuild = OsBuild {
+    major: 0,
+    minor: 0,
+    build: 0,
+    revision: 0,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
