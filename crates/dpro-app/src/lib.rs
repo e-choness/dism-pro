@@ -9,6 +9,7 @@
 pub mod announce;
 pub mod app;
 pub mod badges;
+pub mod command;
 pub mod display;
 pub mod engine;
 mod fold;

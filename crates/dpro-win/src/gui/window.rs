@@ -137,6 +137,11 @@ const BASE_DPI: u32 = 96;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// `WinUser.h`'s value, filed with [`WM_MOUSELEAVE`].
 const WM_NCMOUSELEAVE: u32 = 0x02A2;
+/// `WM_APPCOMMAND`: a command key or button, such as the mouse's back button.
+const WM_APPCOMMAND: u32 = 0x0319;
+/// `APPCOMMAND_BROWSER_BACKWARD` and `_FORWARD`, in `WM_APPCOMMAND`'s high word.
+const APPCOMMAND_BROWSER_BACKWARD: usize = 1;
+const APPCOMMAND_BROWSER_FORWARD: usize = 2;
 
 /// `uxtheme.h`'s `MARGINS`, which windows-sys also files under `Win32_UI_Controls`.
 #[repr(C)]
@@ -1260,12 +1265,7 @@ impl State {
                 }
                 return used;
             }
-            WM_DEVICECHANGE => {
-                if self.kind == Kind::Main && volume_changed(wp, lp) {
-                    self.send(hwnd, Event::Volumes);
-                }
-                return None;
-            }
+            WM_APPCOMMAND | WM_DEVICECHANGE => return self.device(hwnd, msg, wp, lp),
             WM_NCMOUSELEAVE => {
                 self.nc_tracking.set(false);
                 if self.nc_over.replace(false) && !self.pressed.get() {
@@ -1276,6 +1276,19 @@ impl State {
             _ => return None,
         }
         Some(0)
+    }
+
+    /// `WM_APPCOMMAND` (the mouse's back and forward buttons) and `WM_DEVICECHANGE` (a volume came
+    /// or went, the main window's alone).
+    fn device(&self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        if msg == WM_APPCOMMAND {
+            let back = browser_history(lp)?;
+            return (self.send(hwnd, Event::History(back)) == Some(true)).then_some(1);
+        }
+        if self.kind == Kind::Main && volume_changed(wp, lp) {
+            self.send(hwnd, Event::Volumes);
+        }
+        None
     }
 
     /// The character a `WM_CHAR` code unit completes: a surrogate pair's first half waits for its
@@ -2092,6 +2105,19 @@ fn client_point(hwnd: HWND, lp: LPARAM) -> PointPx {
 /// A hit-test code as `WM_NCHITTEST`'s result.
 fn hit_code(code: u32) -> LRESULT {
     LRESULT::try_from(code).unwrap_or(0)
+}
+
+/// Back (`true`) or Forward, if a `WM_APPCOMMAND` is `APPCOMMAND_BROWSER_BACKWARD` or `_FORWARD`.
+/// The window answers TRUE when the handler used it; otherwise `DefWindowProc` offers it to the
+/// parent.
+fn browser_history(lp: LPARAM) -> Option<bool> {
+    // GET_APPCOMMAND_LPARAM: the high word without the device bits (FAPPCOMMAND_MASK).
+    #[allow(clippy::cast_sign_loss, reason = "the bits of an LPARAM")]
+    match ((lp as usize) >> 16) & 0x0FFF {
+        APPCOMMAND_BROWSER_BACKWARD => Some(true),
+        APPCOMMAND_BROWSER_FORWARD => Some(false),
+        _ => None,
+    }
 }
 
 /// Whether a `WM_DEVICECHANGE` is a volume's arrival or removal (`DBT_DEVTYP_VOLUME`).
@@ -3466,6 +3492,33 @@ mod tests {
             );
         }
         assert_eq!(events.borrow().as_slice(), [Event::Volumes]);
+        drop(window);
+        pump_until(|| true);
+    }
+
+    /// The mouse's back and forward buttons, as `WM_APPCOMMAND` brings them, are History events
+    /// (TD-0009 A5.4), answered TRUE when used; other commands go the default way.
+    #[test]
+    fn browser_back_and_forward_are_history_events() {
+        let (window, events, _) = open(0);
+        let hwnd = window.hwnd;
+        // The command in the high word, a mouse's (FAPPCOMMAND_MOUSE, 0x8000) as from XBUTTON1.
+        let command = |c: isize| (c | 0x8000) << 16;
+        events.borrow_mut().clear();
+        // SAFETY: messages to this test's live window.
+        let answers = unsafe {
+            [
+                SendMessageW(hwnd, WM_APPCOMMAND, hwnd as WPARAM, command(1)),
+                SendMessageW(hwnd, WM_APPCOMMAND, hwnd as WPARAM, command(2)),
+                // APPCOMMAND_VOLUME_MUTE: not ours.
+                SendMessageW(hwnd, WM_APPCOMMAND, hwnd as WPARAM, command(8)),
+            ]
+        };
+        assert_eq!(answers[..2], [1, 1]);
+        assert_eq!(
+            events.borrow().as_slice(),
+            [Event::History(true), Event::History(false)]
+        );
         drop(window);
         pump_until(|| true);
     }

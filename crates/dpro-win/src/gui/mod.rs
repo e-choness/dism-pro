@@ -246,6 +246,10 @@ pub enum Event {
     /// A volume arrived or left (`WM_DEVICECHANGE` for `DBT_DEVTYP_VOLUME`, which Windows sends
     /// every top-level window): a disk plugged in, a VHD attached, media inserted (TD-0009 A5.5).
     Volumes,
+    /// Back (`true`) or Forward: the mouse's side buttons or a keyboard's browser keys
+    /// (`WM_APPCOMMAND`'s `APPCOMMAND_BROWSER_BACKWARD` and `_FORWARD`, TD-0009 A5.4). Return
+    /// `true` if it was used; otherwise Windows offers it to the parent.
+    History(bool),
 }
 
 /// The canvas for one paint: the window's pixels, premultiplied BGRA (`0xAARRGGBB`), row after row

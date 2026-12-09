@@ -194,6 +194,12 @@ pub trait Model {
         None
     }
 
+    /// The message the mouse's back button (`back`) or forward button sends, or a keyboard's
+    /// browser keys: Back and Forward through the pages. `None` if it's none.
+    fn history(&self, _back: bool) -> Option<Self::Msg> {
+        None
+    }
+
     // Slice 7b (TD-0009 A4.5).
 
     /// The model's clock (TD-0009 A4.5): after every event, before the view is built, at
@@ -697,6 +703,11 @@ impl<P: Model> Host<P> {
                 self.model.volumes_changed();
                 true
             }
+            Event::History(back) => self
+                .model
+                .history(back)
+                .map(|m| self.model.update(m))
+                .is_some(),
             Event::PointerMove(p) => self.input(Input::PointerMove(at(p))),
             Event::PointerDown {
                 at: p,

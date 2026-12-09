@@ -2,12 +2,15 @@
 //! preferences, and the messages and effects between them. Pure: `update` returns effects, and
 //! the binary carries them out (the bridge's commands, the state file's save, the probe).
 //!
-//! Slice 5a has the plumbing: routes, targets and preferences. The palette, Activity, popups and
-//! the drawer join in 5b to 5d.
+//! Slice 5a has the plumbing: routes, targets and preferences. 5b adds the frame's commands and
+//! the switcher; 5c the preferences' messages, the commands (`command`) and the palette. Activity
+//! and the drawer join in 5d and 3.3.
 
 use crate::{
     Rev,
+    command::{self, CommandId, EntryRef},
     engine::{EngineCommand, EngineEvent, TargetKey},
+    palette::PaletteVm,
     prefs::{Glass, ThemePref, UiState},
     targets::{PillState, TargetsVm},
 };
@@ -71,6 +74,28 @@ pub enum Msg {
     Maximized(bool),
     /// Settings › Appearance, and `[≡]`.
     Prefs(PrefsMsg),
+    /// A command, by its accelerator or a menu (the palette runs its own through `Palette`).
+    Command(CommandId),
+    Palette(PaletteMsg),
+}
+
+/// The palette's messages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaletteMsg {
+    /// The field's text: bytes `start..end` replaced by `insert`.
+    Edit {
+        start: u32,
+        end: u32,
+        insert: String,
+    },
+    /// Up (`true`) or Down: the highlight moves, wrapping.
+    Step(bool),
+    /// Enter: the highlighted entry runs.
+    Run,
+    /// A click on a row, by its place among the results.
+    Pick(u32),
+    /// Esc, a click outside, or the popup closed.
+    Close,
 }
 
 /// What the user changed in the preferences; each is saved in the state file.
@@ -142,6 +167,7 @@ pub struct App {
     pub maximized: bool,
     /// The target switcher is open under the pill.
     pub switcher: bool,
+    pub palette: PaletteVm,
     pub rev: Rev,
 }
 
@@ -158,6 +184,7 @@ impl App {
             shown: false,
             maximized: false,
             switcher: false,
+            palette: PaletteVm::default(),
             rev: Rev::default(),
         }
     }
@@ -201,6 +228,78 @@ impl App {
                 }
             }
             Msg::Prefs(msg) => self.prefs(msg, fx),
+            Msg::Command(id) => self.run(id, fx),
+            Msg::Palette(msg) => self.palette(msg, fx),
+        }
+    }
+
+    /// Runs command `id` if it's available now.
+    fn run(&mut self, id: CommandId, fx: &mut Vec<Effect>) {
+        if !command::get(id.0).is_some_and(|c| command::holds(c.when, self)) {
+            return;
+        }
+        match id {
+            command::PALETTE => {
+                if !self.palette.open {
+                    self.set_switcher(false);
+                    let mut refs = std::mem::take(&mut self.palette.refs);
+                    command::entry_refs(self, &mut refs);
+                    self.palette.open(|r| *r = refs);
+                    self.rev.bump();
+                }
+            }
+            command::BACK => self.update(Msg::Back, fx),
+            command::FORWARD => self.update(Msg::Forward, fx),
+            command::REFRESH => self.target(TargetMsg::Refresh, fx),
+            command::RAIL => self.prefs(PrefsMsg::ToggleRail, fx),
+            command::SWITCH_TARGET => self.set_switcher(true),
+            command::CHOOSE_FOLDER => self.target(TargetMsg::ChooseFolder, fx),
+            _ => {}
+        }
+    }
+
+    fn palette(&mut self, msg: PaletteMsg, fx: &mut Vec<Effect>) {
+        if !self.palette.open {
+            return;
+        }
+        match msg {
+            PaletteMsg::Edit { start, end, insert } => {
+                if self.palette.edit(start, end, &insert) {
+                    self.rev.bump();
+                }
+            }
+            PaletteMsg::Step(up) => {
+                self.palette.step(up);
+                self.rev.bump();
+            }
+            PaletteMsg::Run => {
+                let chosen = self
+                    .palette
+                    .highlighted
+                    .and_then(|row| self.palette.at(row));
+                self.palette.close();
+                self.rev.bump();
+                match chosen {
+                    Some(EntryRef::Command(id)) => {
+                        self.prefs.used(id.0);
+                        fx.push(Effect::SavePrefs);
+                        self.run(id, fx);
+                    }
+                    Some(EntryRef::Page(route)) => self.update(Msg::Navigate(route), fx),
+                    Some(EntryRef::Target(key)) => self.target(TargetMsg::Pick(key), fx),
+                    None => {}
+                }
+            }
+            PaletteMsg::Pick(row) => {
+                if self.palette.at(row).is_some() {
+                    self.palette.highlighted = Some(row);
+                    self.palette(PaletteMsg::Run, fx);
+                }
+            }
+            PaletteMsg::Close => {
+                self.palette.close();
+                self.rev.bump();
+            }
         }
     }
 
@@ -453,5 +552,101 @@ mod tests {
         assert_eq!(app.prefs.rail_collapsed, Some(true));
         app.update(Msg::Prefs(PrefsMsg::ToggleRail), &mut fx);
         assert_eq!(app.prefs.rail_collapsed, Some(false));
+    }
+
+    /// TD-0009 A5.4 (slice 5c): Ctrl+K opens the palette on the available commands, the pages
+    /// and the targets; typing ranks, Down moves, Enter runs and closes; a command run from it
+    /// becomes recent.
+    #[test]
+    fn the_palette_ranks_moves_runs_and_remembers() {
+        use crate::{command::EntryRef, palette::PaletteEntry};
+        let mut app = App::new(UiState::default(), false);
+        let mut fx = Vec::new();
+        app.update(Msg::Palette(PaletteMsg::Run), &mut fx);
+        assert!(fx.is_empty() && !app.palette.open, "closed: nothing");
+        app.update(Msg::Command(command::PALETTE), &mut fx);
+        assert!(app.palette.open && app.palette.needs_entries());
+        let label = |r: &EntryRef| match r {
+            EntryRef::Command(id) => match *id {
+                command::BACK => "Back",
+                command::FORWARD => "Forward",
+                command::REFRESH => "Refresh",
+                command::RAIL => "Show or hide page names",
+                command::SWITCH_TARGET => "Switch target",
+                command::CHOOSE_FOLDER => "Choose a folder",
+                _ => "Open the command palette",
+            }
+            .to_owned(),
+            EntryRef::Page(route) => format!("Go to {route:?}"),
+            EntryRef::Target(key) => format!("Switch to {}", key.0),
+        };
+        let entries = app
+            .palette
+            .refs
+            .iter()
+            .map(|r| PaletteEntry::new(&label(r), "", None))
+            .collect();
+        app.palette.set_entries(entries);
+        assert!(!app.palette.needs_entries());
+        assert_eq!(
+            app.palette.ranked.len(),
+            app.palette.refs.len(),
+            "an empty query lists all"
+        );
+        for c in "go to".chars() {
+            let at = u32::try_from(app.palette.query.len()).unwrap_or(0);
+            let insert = c.to_string();
+            app.update(
+                Msg::Palette(PaletteMsg::Edit {
+                    start: at,
+                    end: at,
+                    insert,
+                }),
+                &mut fx,
+            );
+        }
+        assert_eq!(app.palette.query, "go to");
+        assert_eq!(
+            app.palette.ranked.len(),
+            2,
+            "Activity and Settings, not the current page"
+        );
+        app.update(Msg::Palette(PaletteMsg::Step(false)), &mut fx);
+        assert_eq!(app.palette.highlighted, Some(1));
+        app.update(Msg::Palette(PaletteMsg::Step(false)), &mut fx);
+        assert_eq!(app.palette.highlighted, Some(0), "wraps");
+        app.update(Msg::Palette(PaletteMsg::Run), &mut fx);
+        assert!(!app.palette.open);
+        assert_eq!(app.route, Route::Activity);
+        assert!(fx.is_empty(), "a page isn't a command: nothing saved");
+
+        // A command run from the palette is recent, and saved.
+        app.update(Msg::Command(command::PALETTE), &mut fx);
+        let back = app
+            .palette
+            .refs
+            .iter()
+            .position(|r| *r == EntryRef::Command(command::BACK))
+            .expect("Back, with somewhere to go");
+        let entries = app
+            .palette
+            .refs
+            .iter()
+            .map(|r| PaletteEntry::new(&label(r), "", None))
+            .collect();
+        app.palette.set_entries(entries);
+        let row = app
+            .palette
+            .ranked
+            .iter()
+            .position(|&(e, _)| e as usize == back)
+            .expect("ranked");
+        app.update(
+            Msg::Palette(PaletteMsg::Pick(u32::try_from(row).unwrap_or(0))),
+            &mut fx,
+        );
+        assert_eq!(app.route, Route::Overview);
+        assert_eq!(app.prefs.recent, ["nav.back"]);
+        assert_eq!(fx, [Effect::SavePrefs]);
     }
 }

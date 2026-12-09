@@ -7,15 +7,16 @@
 //! from its catalog whenever [`App::rev`] moves (U8: no allocation per frame).
 
 use dpro_app::{
-    app::{App, FrameCmd, Msg, PrefsMsg, Route, TargetMsg},
+    app::{App, FrameCmd, Msg, PaletteMsg, PrefsMsg, Route, TargetMsg},
     engine::TargetKey,
     prefs::{Glass, ThemePref},
     targets::PillState,
 };
 
 use crate::{
-    Align, Axis, Cx, Dim, Element, Icon, Insets, Justify, Key, Landmark, Look, Radius, Size, Style,
-    TextStyle, Tone, Tri,
+    Align, Axis, Cx, Dim, Element, Icon, Insert, Insets, Justify, Key, Landmark, Look, Radius,
+    Size, Style, TextEdit, TextStyle, Tone, Tri,
+    composite::{PaletteRow, PaletteView},
     tokens::{self, shell},
 };
 
@@ -53,6 +54,8 @@ pub const PAGE: Key = Key::name("page");
 pub const THEME: Key = Key::name("theme");
 /// Settings › Appearance's glass switch.
 pub const GLASS: Key = Key::name("glass");
+/// The command palette, in its popup.
+pub const PALETTE: Key = Key::name("palette");
 
 /// What a node is in the custom frame's title bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +121,23 @@ pub struct ShellText {
     pub themes: [String; 3],
     /// `shell-settings-glass`.
     pub glass: String,
+    pub palette: PaletteText,
+}
+
+/// The palette's strings: its own (`ui-palette-*`), and each entry's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PaletteText {
+    pub name: String,
+    pub field: String,
+    pub placeholder: String,
+    pub results: String,
+    /// The Esc keycap.
+    pub esc: String,
+    /// `ui-palette-none` while nothing matches a query; empty otherwise.
+    pub status: String,
+    pub hints: [String; 3],
+    /// Each entry's label, detail and keys, in entry order (`PaletteVm::refs`).
+    pub rows: Vec<(String, String, String)>,
 }
 
 const BODY_TEXT: TextStyle = TextStyle {
@@ -544,4 +564,62 @@ fn appearance(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
         if on { Tri::On } else { Tri::Off },
         Msg::Prefs(PrefsMsg::Glass(if on { Glass::Off } else { Glass::Auto })),
     ));
+}
+
+/// The command palette (A5.4; A3 draws it): the ranked entries, the highlighted one, the status.
+/// Built only while it's open.
+pub fn palette(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
+    let p = &app.palette;
+    let t = &text.palette;
+    let rows: Vec<PaletteRow<'_>> = p
+        .ranked
+        .iter()
+        .filter_map(|&(entry, _)| {
+            let (label, detail, accel) = t.rows.get(entry as usize)?;
+            Some(PaletteRow {
+                entry,
+                label,
+                detail,
+                accel,
+                badge: None,
+                enabled: true,
+                reason: "",
+            })
+        })
+        .collect();
+    let [move_hint, open_hint, close_hint] = &t.hints;
+    cx.palette(
+        PALETTE,
+        &PaletteView {
+            name: &t.name,
+            field: &t.field,
+            placeholder: &t.placeholder,
+            results: &t.results,
+            esc: &t.esc,
+            query: &p.query,
+            on_edit: palette_edit,
+            on_step: |up| Msg::Palette(PaletteMsg::Step(up)),
+            on_run: Msg::Palette(PaletteMsg::Run),
+            on_pick: |row| Msg::Palette(PaletteMsg::Pick(row)),
+            rows: &rows,
+            groups: &[],
+            highlighted: p.highlighted,
+            status: &t.status,
+            hints: [move_hint, open_hint, close_hint],
+        },
+    );
+}
+
+/// The palette field's edit as the app's message.
+fn palette_edit(edit: TextEdit) -> Msg {
+    let insert = match edit.insert {
+        Insert::Nothing => String::new(),
+        Insert::Char(c) => c.to_string(),
+        Insert::Text(t) => t.into(),
+    };
+    Msg::Palette(PaletteMsg::Edit {
+        start: edit.start,
+        end: edit.end,
+        insert,
+    })
 }

@@ -11,13 +11,16 @@
 use std::path::PathBuf;
 
 use dpro_app::{
-    app::{App, Msg, PrefsMsg, Route},
+    app::{App, Msg, PaletteMsg, PrefsMsg, Route},
+    command,
     engine::{EngineEvent, Facts, TargetKey, TargetRow},
+    palette::PaletteEntry,
     prefs::{ThemePref, UiState},
 };
 use dpro_core::{id::TargetId, plan::OsBuild, target::Target};
 use dpro_ui::{
     FakeText, Input, Key, KeyCode, KeyEvent, Mods, Motion, Point, Size, Tri, Ui,
+    composite::{PALETTE_LIST, PALETTE_STATUS},
     tokens::shell as shell_tokens,
     views::shell::{self, Part, ShellText, view},
 };
@@ -326,4 +329,61 @@ fn appearance_shows_the_saved_theme_and_glass() {
         .info(ui.find(&[page[0], page[1], shell::GLASS]).expect("glass"))
         .expect("info");
     assert_eq!((glass.text, glass.check), ("Glass", Tri::On));
+}
+
+/// TD-0009 A5.4 (slice 5c): the open palette lists its ranked entries with the binary's strings,
+/// the highlighted one selected, and says so when nothing matches.
+#[test]
+fn the_palette_shows_the_ranked_entries_and_the_highlight() {
+    let mut app = App::new(UiState::default(), false);
+    app.update(Msg::Command(command::PALETTE), &mut Vec::new());
+    let mut t = text("This PC");
+    let n = app.palette.refs.len();
+    t.palette.rows = (0..n)
+        .map(|i| (format!("Entry {i}"), String::new(), String::new()))
+        .collect();
+    let entries = t
+        .palette
+        .rows
+        .iter()
+        .map(|(label, _, _)| PaletteEntry::new(label, "", None))
+        .collect();
+    app.palette.set_entries(entries);
+    app.update(Msg::Palette(PaletteMsg::Step(false)), &mut Vec::new());
+    let build = |app: &App, t: &ShellText| {
+        let mut ui = Ui::new(Size { w: 600.0, h: 400.0 }, 1.0, Motion::STANDARD);
+        ui.build(|cx| shell::palette(app, t, cx));
+        ui.layout(&mut FakeText);
+        ui
+    };
+    let ui = build(&app, &t);
+    let viewport = Key::name("dpro-ui.palette.viewport");
+    let row = |ui: &Ui<Msg>, entry: u64| {
+        ui.find(&[shell::PALETTE, viewport, PALETTE_LIST, Key::index(entry)])
+            .and_then(|id| ui.info(id))
+            .map(|info| (info.text.to_owned(), info.selected))
+    };
+    assert_eq!(row(&ui, 0), Some(("Entry 0".to_owned(), Some(false))));
+    assert_eq!(
+        row(&ui, 1),
+        Some(("Entry 1".to_owned(), Some(true))),
+        "Down moved"
+    );
+    assert!(ui.find(&[shell::PALETTE, PALETTE_STATUS]).is_none());
+
+    app.update(
+        Msg::Palette(PaletteMsg::Edit {
+            start: 0,
+            end: 0,
+            insert: "zzz".into(),
+        }),
+        &mut Vec::new(),
+    );
+    t.palette.status = "No commands match “zzz”.".into();
+    let ui = build(&app, &t);
+    assert_eq!(row(&ui, 0), None, "nothing matches");
+    assert_eq!(
+        shown(&ui, &[shell::PALETTE, PALETTE_STATUS]),
+        t.palette.status
+    );
 }

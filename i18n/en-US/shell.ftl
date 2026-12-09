@@ -62,3 +62,33 @@ shell-engine-stopped = DISM Pro's engine stopped. Restart DISM Pro; anything int
 ## Startup.
 
 shell-no-directwrite = DISM Pro can't draw text here because DirectWrite is missing. Use dismpro-cli instead.
+
+## The command palette's entries (TD-0009 A5.4). Keywords are other words that find a command.
+
+# $page (String) - a page's name
+shell-palette-go = Go to { $page }
+# $target (String) - the target's kind, "This PC" or "Offline install"
+shell-palette-switch-target = Switch to { $target }
+shell-cmd-palette = Open the command palette
+shell-cmd-palette-keywords = search find run
+shell-cmd-switch-target = Switch target
+shell-cmd-switch-target-keywords = windows installation offline image change
+shell-cmd-choose-folder = Choose a folder to look in for Windows
+shell-cmd-choose-folder-keywords = browse open offline installation drive
+shell-cmd-refresh = Refresh
+shell-cmd-refresh-keywords = reload update rescan
+shell-cmd-back = Go back
+shell-cmd-back-keywords = previous page history
+shell-cmd-forward = Go forward
+shell-cmd-forward-keywords = next page history
+shell-cmd-rail = Show or hide page names
+shell-cmd-rail-keywords = navigation rail sidebar menu collapse expand
+
+## Key names, as accelerators show them.
+
+shell-key-ctrl = Ctrl
+shell-key-alt = Alt
+shell-key-shift = Shift
+shell-key-left = Left
+shell-key-right = Right
+shell-key-esc = Esc

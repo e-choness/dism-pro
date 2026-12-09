@@ -74,8 +74,8 @@ mod win {
         };
         probe::arm(&probe_args);
         let strings = shell::catalog();
-        // No command ids before slice 5c's registry: recent commands are dropped.
-        let prefs = state::load(|_| false);
+        // Recent commands this build doesn't have are dropped.
+        let prefs = state::load(|id| dpro_app::command::get(id).is_some());
         let (requested, invalid) = match args.target() {
             Some(Ok(spec)) => (Some(spec), None),
             Some(Err(text)) => (None, Some(text)),

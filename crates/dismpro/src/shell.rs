@@ -10,18 +10,20 @@ use std::fmt::Display;
 
 use dpro_app::{
     Rev,
-    app::{App, Effect, FrameCmd, Msg, Route, TargetMsg},
+    app::{App, Effect, FrameCmd, Msg, PaletteMsg, Route, TargetMsg},
+    command::{self, Accel, AccelKey, EntryRef},
     engine::{EngineEvent, TargetRow},
+    palette::{PaletteEntry, PaletteVm},
     prefs::{Glass, ThemePref},
     targets::PillState,
 };
 use dpro_cli_fmt::messages::Messages;
 use dpro_core::target::Target;
 use dpro_ui::{
-    Cx, Key, Popup, PopupKind, Scheme,
+    Cx, Key, KeyCode, KeyEvent, Popup, PopupKind, Scheme,
     materials::GlassPref,
     platform::{Model, Waker},
-    views::shell::{self as shell_view, Part, ShellText, view},
+    views::shell::{self as shell_view, PaletteText, Part, ShellText, view},
 };
 use dpro_win::gui::{
     NcHit, WindowCmd,
@@ -107,8 +109,56 @@ impl Shell {
         }
     }
 
+    /// The palette just opened: each entry's label, detail and keys, and the entries folded for
+    /// ranking. Recent commands carry their place in the recent list.
+    fn palette_entries(&mut self) {
+        let m = &self.strings;
+        let app = &self.app;
+        let rows = &mut self.text.palette.rows;
+        rows.clear();
+        let mut entries = Vec::with_capacity(app.palette.refs.len());
+        for r in &app.palette.refs {
+            let (label, keywords, detail, accel, recent) = match *r {
+                EntryRef::Command(id) => {
+                    let Some(c) = command::get(id.0) else {
+                        continue;
+                    };
+                    let recent = app.prefs.recent.iter().position(|r| r == id.0);
+                    (
+                        m.text(c.label),
+                        m.text(c.keywords),
+                        String::new(),
+                        c.accel.map(|a| accel_text(m, a)).unwrap_or_default(),
+                        recent.and_then(|p| u8::try_from(p).ok()),
+                    )
+                }
+                EntryRef::Page(route) => {
+                    let page = m.text(nav_id(route));
+                    let label = m.get("shell-palette-go", &[("page", &page)]);
+                    (label, page, String::new(), String::new(), None)
+                }
+                EntryRef::Target(key) => {
+                    let Some(row) = app.targets.rows.iter().find(|row| row.key == key) else {
+                        continue;
+                    };
+                    let kind = m.text(kind_id(row, app.targets.winpe));
+                    let path = folder(&row.target);
+                    let label = m.get("shell-palette-switch-target", &[("target", &kind)]);
+                    (label, path.clone(), path, String::new(), None)
+                }
+            };
+            entries.push(PaletteEntry::new(&label, &keywords, recent));
+            rows.push((label, detail, accel));
+        }
+        self.app.palette.set_entries(entries);
+        self.app.rev.bump();
+    }
+
     /// Formats what the view shows, when the app changed.
     fn refresh_text(&mut self) {
+        if self.app.palette.needs_entries() {
+            self.palette_entries();
+        }
         if self.text_rev == Some(self.app.rev) {
             return;
         }
@@ -204,7 +254,78 @@ impl Shell {
         } else {
             String::new()
         };
+        palette_text(m, &self.app.palette, &mut t.palette);
     }
+}
+
+/// The palette's own strings, and its status while nothing matches the query.
+fn palette_text(m: &Messages, p: &PaletteVm, pt: &mut PaletteText) {
+    pt.name = m.text("ui-palette-name");
+    pt.field = m.text("ui-palette-field");
+    pt.placeholder = m.text("ui-palette-placeholder");
+    pt.results = m.text("ui-palette-results");
+    pt.esc = m.text("shell-key-esc");
+    pt.hints = [
+        m.text("ui-palette-hint-move"),
+        m.text("ui-palette-hint-open"),
+        m.text("ui-palette-hint-close"),
+    ];
+    pt.status = if p.open && !p.query.is_empty() && p.ranked.is_empty() {
+        m.get("ui-palette-none", &[("query", &p.query)])
+    } else {
+        String::new()
+    };
+}
+
+/// A page's name.
+const fn nav_id(route: Route) -> &'static str {
+    match route {
+        Route::Overview => "shell-nav-overview",
+        Route::Activity => "shell-nav-activity",
+        Route::Settings => "shell-nav-settings",
+    }
+}
+
+/// An accelerator as the palette shows it: "Ctrl+K", "Alt+Left", "F5".
+fn accel_text(m: &Messages, a: Accel) -> String {
+    let mut parts = Vec::with_capacity(4);
+    for (on, id) in [
+        (a.ctrl, "shell-key-ctrl"),
+        (a.alt, "shell-key-alt"),
+        (a.shift, "shell-key-shift"),
+    ] {
+        if on {
+            parts.push(m.text(id));
+        }
+    }
+    parts.push(match a.key {
+        AccelKey::Letter(b) => char::from(b).to_string(),
+        AccelKey::Left => m.text("shell-key-left"),
+        AccelKey::Right => m.text("shell-key-right"),
+        AccelKey::F5 => "F5".to_owned(),
+    });
+    parts.join("+")
+}
+
+/// The accelerator `key` is, if it can be one: a letter, Left, Right or F5, with Ctrl, Alt or
+/// Shift. Keys with the Windows key are the system's.
+fn accel_of(key: KeyEvent) -> Option<Accel> {
+    if key.mods.win {
+        return None;
+    }
+    let k = match key.key {
+        KeyCode::Left => AccelKey::Left,
+        KeyCode::Right => AccelKey::Right,
+        KeyCode::Other(0x74) => AccelKey::F5,
+        KeyCode::Other(vk @ 0x41..=0x5A) => AccelKey::Letter(u8::try_from(vk).ok()?),
+        _ => return None,
+    };
+    Some(Accel {
+        ctrl: key.mods.ctrl,
+        alt: key.mods.alt,
+        shift: key.mods.shift,
+        key: k,
+    })
 }
 
 /// The kind's message: in `WinPE` the running system is `shell-target-winpe`.
@@ -276,14 +397,42 @@ impl Model for Shell {
 
     /// The switcher, under the pill.
     fn popup(&self) -> Option<Popup<Msg>> {
-        self.app.switcher.then_some(Popup {
-            kind: PopupKind::Menu,
-            on_close: Msg::Target(TargetMsg::Close),
-        })
+        if self.app.palette.open {
+            Some(Popup {
+                kind: PopupKind::Palette,
+                on_close: Msg::Palette(PaletteMsg::Close),
+            })
+        } else {
+            self.app.switcher.then_some(Popup {
+                kind: PopupKind::Menu,
+                on_close: Msg::Target(TargetMsg::Close),
+            })
+        }
     }
 
     fn popup_view(&self, cx: &mut Cx<'_, Msg>) {
-        shell_view::switcher(&self.app, &self.text, cx);
+        if self.app.palette.open {
+            shell_view::palette(&self.app, &self.text, cx);
+        } else {
+            shell_view::switcher(&self.app, &self.text, cx);
+        }
+    }
+
+    /// The registry's accelerators (Ctrl+K, Alt+Left and Alt+Right, F5), while available.
+    fn accelerator(&self, key: KeyEvent) -> Option<Msg> {
+        command::for_accel(&self.app, accel_of(key)?).map(Msg::Command)
+    }
+
+    /// The mouse's back and forward buttons: Back and Forward, while there's somewhere to go.
+    fn history(&self, back: bool) -> Option<Msg> {
+        let id = if back {
+            command::BACK
+        } else {
+            command::FORWARD
+        };
+        command::get(id.0)
+            .filter(|c| command::holds(c.when, &self.app))
+            .map(|_| Msg::Command(id))
     }
 
     fn frame_part(&self, key: Key) -> Option<NcHit> {

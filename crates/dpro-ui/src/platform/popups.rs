@@ -405,7 +405,8 @@ impl<P: Model> Host<P> {
             | Event::Wake
             | Event::Frame
             | Event::ContextMenu(_)
-            | Event::Volumes => {
+            | Event::Volumes
+            | Event::History(_) => {
                 return false;
             }
         };
