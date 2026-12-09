@@ -75,11 +75,20 @@ pub enum Icon {
     ChromeMaximize,
     ChromeRestore,
     ChromeClose,
+    // TD-0009 A5.4 (slice 5c): the rail and its toggle, at the code points both fonts share
+    // (GlobalNavigationButton, Home, History, Setting).
+    /// `[≡]`, which docks the rail collapsed or full.
+    Navigation,
+    /// Overview.
+    Home,
+    /// Activity.
+    History,
+    Settings,
 }
 
 impl Icon {
     /// Every icon, in declaration order: what the icon-font checks walk (TD-0009 A3.9).
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 22] = [
         Self::CheckMark,
         Self::ChevronDown,
         Self::ChevronUp,
@@ -98,6 +107,10 @@ impl Icon {
         Self::ChromeMaximize,
         Self::ChromeRestore,
         Self::ChromeClose,
+        Self::Navigation,
+        Self::Home,
+        Self::History,
+        Self::Settings,
     ];
 
     /// Its code point in both icon fonts.
@@ -122,6 +135,10 @@ impl Icon {
             Self::ChromeMaximize => 0xE922,
             Self::ChromeRestore => 0xE923,
             Self::ChromeClose => 0xE8BB,
+            Self::Navigation => 0xE700,
+            Self::Home => 0xE80F,
+            Self::History => 0xE81C,
+            Self::Settings => 0xE713,
         }
     }
 }

@@ -8,7 +8,7 @@
 use crate::{
     Rev,
     engine::{EngineCommand, EngineEvent, TargetKey},
-    prefs::UiState,
+    prefs::{Glass, ThemePref, UiState},
     targets::{PillState, TargetsVm},
 };
 
@@ -69,6 +69,17 @@ pub enum Msg {
     Frame(FrameCmd),
     /// The window was maximized (`true`) or restored: Maximize shows Restore.
     Maximized(bool),
+    /// Settings › Appearance, and `[≡]`.
+    Prefs(PrefsMsg),
+}
+
+/// What the user changed in the preferences; each is saved in the state file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrefsMsg {
+    Theme(ThemePref),
+    Glass(Glass),
+    /// `[≡]`: the rail docks collapsed (icons only) or full.
+    ToggleRail,
 }
 
 /// What a caption button asks of the window.
@@ -189,6 +200,37 @@ impl App {
                     self.rev.bump();
                 }
             }
+            Msg::Prefs(msg) => self.prefs(msg, fx),
+        }
+    }
+
+    /// Whether the rail shows icons only: the user's `[≡]`, else full.
+    #[must_use]
+    pub fn rail_collapsed(&self) -> bool {
+        self.prefs.rail_collapsed.unwrap_or(false)
+    }
+
+    /// Settings › Appearance and `[≡]`: each change is saved.
+    fn prefs(&mut self, msg: PrefsMsg, fx: &mut Vec<Effect>) {
+        let before = (
+            self.prefs.theme,
+            self.prefs.glass,
+            self.prefs.rail_collapsed,
+        );
+        match msg {
+            PrefsMsg::Theme(theme) => self.prefs.theme = theme,
+            PrefsMsg::Glass(glass) => self.prefs.glass = glass,
+            PrefsMsg::ToggleRail => self.prefs.rail_collapsed = Some(!self.rail_collapsed()),
+        }
+        if before
+            != (
+                self.prefs.theme,
+                self.prefs.glass,
+                self.prefs.rail_collapsed,
+            )
+        {
+            self.rev.bump();
+            fx.push(Effect::SavePrefs);
         }
     }
 
@@ -391,5 +433,25 @@ mod tests {
         let rev = app.rev;
         app.update(Msg::Maximized(true), &mut fx);
         assert_eq!(app.rev, rev, "no change, no rebuild of the text");
+    }
+
+    #[test]
+    fn appearance_changes_are_saved_once_and_a_repeat_is_nothing() {
+        let mut app = App::new(UiState::default(), false);
+        let mut fx = Vec::new();
+        app.update(Msg::Prefs(PrefsMsg::Theme(ThemePref::Dark)), &mut fx);
+        app.update(Msg::Prefs(PrefsMsg::Theme(ThemePref::Dark)), &mut fx);
+        app.update(Msg::Prefs(PrefsMsg::Glass(Glass::Off)), &mut fx);
+        assert_eq!(fx, [Effect::SavePrefs, Effect::SavePrefs]);
+        assert_eq!(
+            (app.prefs.theme, app.prefs.glass),
+            (ThemePref::Dark, Glass::Off)
+        );
+        assert!(!app.rail_collapsed());
+        app.update(Msg::Prefs(PrefsMsg::ToggleRail), &mut fx);
+        assert!(app.rail_collapsed());
+        assert_eq!(app.prefs.rail_collapsed, Some(true));
+        app.update(Msg::Prefs(PrefsMsg::ToggleRail), &mut fx);
+        assert_eq!(app.prefs.rail_collapsed, Some(false));
     }
 }

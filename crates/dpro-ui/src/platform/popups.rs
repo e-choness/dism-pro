@@ -311,7 +311,8 @@ impl<P: Model> Host<P> {
     /// and the popup isn't composed (no backdrop shows through it), which paints solid.
     pub(super) fn popup_theme(&self, kind: gui::PopupKind) -> Theme {
         if self.theme.is_glass() && !self.layers[slot(kind)].presenter.composed {
-            self.env.map_or(Theme::LIGHT, |env| theme_of(&env))
+            self.env
+                .map_or(Theme::LIGHT, |env| theme_of(&env, self.look.0))
         } else {
             self.theme
         }

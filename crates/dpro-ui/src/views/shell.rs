@@ -1,25 +1,28 @@
 //! The app shell's view over [`App`] (TD-0009 A5.4, A5.5): the title bar with the target pill
-//! and the caption buttons, the target switcher, and the page. Slice 5b draws the custom frame's
-//! bar (the drag area, Minimize, Maximize or Restore, Close) and the switcher; the rail, the
-//! palette and Activity come in 5c and 5d.
+//! and the caption buttons, the target switcher, the rail and the page. Slice 5b drew the custom
+//! frame's bar and the switcher; 5c adds `[≡]`, Activity and Settings in the bar, the rail, and
+//! the pages by route (Settings › Appearance). The palette comes later in 5c, Activity in 5d.
 //!
 //! The view formats nothing: every string it shows is in [`ShellText`], which the binary fills
 //! from its catalog whenever [`App::rev`] moves (U8: no allocation per frame).
 
 use dpro_app::{
-    app::{App, FrameCmd, Msg, TargetMsg},
+    app::{App, FrameCmd, Msg, PrefsMsg, Route, TargetMsg},
     engine::TargetKey,
+    prefs::{Glass, ThemePref},
     targets::PillState,
 };
 
 use crate::{
-    Align, Axis, Cx, Element, Icon, Insets, Justify, Key, Landmark, Look, Radius, Size, Style,
-    TextStyle, Tone,
+    Align, Axis, Cx, Dim, Element, Icon, Insets, Justify, Key, Landmark, Look, Radius, Size, Style,
+    TextStyle, Tone, Tri,
     tokens::{self, shell},
 };
 
 /// The title bar: Windows drags, double-clicks and snaps on it ([`Part::Caption`]).
 pub const TITLE_BAR: Key = Key::name("titlebar");
+/// The caption buttons' group, which Tab skips.
+pub const CAPTION_BUTTONS: Key = Key::name("caption");
 /// Minimize's key.
 pub const CAPTION_MIN: Key = Key::name("caption-minimize");
 /// Maximize's (or Restore's) key.
@@ -30,6 +33,26 @@ pub const CAPTION_CLOSE: Key = Key::name("caption-close");
 pub const PILL: Key = Key::name("target");
 /// The switcher's menu.
 pub const SWITCHER: Key = Key::name("switcher");
+/// `[≡]`, which docks the rail collapsed or full.
+pub const RAIL_TOGGLE: Key = Key::name("rail-toggle");
+/// The title bar's Activity button.
+pub const BAR_ACTIVITY: Key = Key::name("activity");
+/// The title bar's Settings button.
+pub const BAR_SETTINGS: Key = Key::name("settings");
+/// The rail and the page, side by side.
+pub const BODY: Key = Key::name("body");
+/// The rail: the pages, one Tab stop.
+pub const RAIL: Key = Key::name("rail");
+/// The rail's Overview.
+pub const NAV_OVERVIEW: Key = Key::name("overview");
+/// The rail's Activity.
+pub const NAV_ACTIVITY: Key = Key::name("activity");
+/// The page, the Main landmark.
+pub const PAGE: Key = Key::name("page");
+/// Settings › Appearance's theme choices.
+pub const THEME: Key = Key::name("theme");
+/// Settings › Appearance's glass switch.
+pub const GLASS: Key = Key::name("glass");
 
 /// What a node is in the custom frame's title bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,9 +102,25 @@ pub struct ShellText {
     pub refresh: String,
     /// `shell-target-choose-folder`.
     pub choose_folder: String,
+    /// The rail's name, `shell-nav-pages`.
+    pub rail: String,
+    /// `[≡]`'s name: `shell-rail-show` while the rail is collapsed, else `shell-rail-hide`.
+    pub rail_toggle: String,
+    /// The pages' labels: `shell-nav-overview`, `-activity`, `-settings`.
+    pub nav: [String; 3],
+    /// Activity's empty page, `shell-activity-empty`.
+    pub activity_empty: String,
+    /// Settings › Appearance's heading, `shell-settings-appearance`.
+    pub appearance: String,
+    /// `shell-settings-theme`.
+    pub theme: String,
+    /// The theme's choices: `shell-settings-theme-system`, `-light`, `-dark`.
+    pub themes: [String; 3],
+    /// `shell-settings-glass`.
+    pub glass: String,
 }
 
-const BODY: TextStyle = TextStyle {
+const BODY_TEXT: TextStyle = TextStyle {
     size: tokens::font::BODY,
     weight: tokens::font::REGULAR,
     mono: false,
@@ -89,12 +128,22 @@ const BODY: TextStyle = TextStyle {
 };
 const STRONG: TextStyle = TextStyle {
     weight: tokens::font::SEMIBOLD,
-    ..BODY
+    ..BODY_TEXT
 };
 const PAGE_TITLE: TextStyle = TextStyle {
     size: tokens::font::DISPLAY,
     weight: tokens::font::SEMIBOLD,
-    ..BODY
+    ..BODY_TEXT
+};
+const SECTION: TextStyle = TextStyle {
+    size: tokens::font::SUBTITLE,
+    weight: tokens::font::SEMIBOLD,
+    ..BODY_TEXT
+};
+/// The rail's current page: the selected fill.
+const RAIL_SELECTED: Look = Look {
+    fill: Some(Tone::Selected),
+    ..Look::SUBTLE
 };
 /// A caption button: square corners, the subtle button's hover and press layers.
 const CAPTION: Look = Look {
@@ -119,13 +168,25 @@ fn column(gap: f32) -> Style {
     }
 }
 
-/// The whole window.
+/// The whole window: the title bar, then the rail and the page.
 pub fn view(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
     title_bar(app, text, cx);
-    page(text, cx);
+    cx.add_with(
+        Element::stack(BODY).style(Style {
+            grow: 1.0,
+            axis: Axis::Row,
+            align: Align::Stretch,
+            ..Style::default()
+        }),
+        |cx| {
+            rail(app, text, cx);
+            page(app, text, cx);
+        },
+    );
 }
 
-/// The title, the target pill, the drag area and the caption buttons.
+/// `[≡]`, the title, the target pill, the drag area, Activity and Settings, and the caption
+/// buttons.
 fn title_bar(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
     let space = tokens::SPACE;
     cx.add_with(
@@ -142,6 +203,13 @@ fn title_bar(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
             ..row(space[3])
         }),
         |cx| {
+            icon_button(
+                RAIL_TOGGLE,
+                Icon::Navigation,
+                &text.rail_toggle,
+                Msg::Prefs(PrefsMsg::ToggleRail),
+                cx,
+            );
             cx.add(Element::text(Key::name("title"), &text.title).text_style(STRONG));
             pill(app, text, cx);
             // What's left between the pill and the buttons drags, never less than DRAG_MIN.
@@ -153,7 +221,45 @@ fn title_bar(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
                 },
                 ..Style::default()
             }));
+            let [_, activity, settings] = &text.nav;
+            icon_button(
+                BAR_ACTIVITY,
+                Icon::History,
+                activity,
+                Msg::Navigate(Route::Activity),
+                cx,
+            );
+            icon_button(
+                BAR_SETTINGS,
+                Icon::Settings,
+                settings,
+                Msg::Navigate(Route::Settings),
+                cx,
+            );
             caption_buttons(app, text, cx);
+        },
+    );
+}
+
+/// A 40 × 40 button showing `icon`, named and tipped `name`.
+fn icon_button(key: Key, icon: Icon, name: &str, msg: Msg, cx: &mut Cx<'_, Msg>) {
+    cx.add_with(
+        // Named explicitly, so its glyph is presentational (A3.5 addition 9).
+        Element::button(key, "", msg)
+            .name(name)
+            .tooltip(name)
+            .style(Style {
+                align: Align::Center,
+                justify: Justify::Center,
+                min: Size {
+                    w: shell::TITLE_ICON_BUTTON,
+                    h: shell::TITLE_ICON_BUTTON,
+                },
+                ..Style::default()
+            })
+            .look(Look::SUBTLE),
+        |cx| {
+            cx.add(Element::glyph(Key::name("glyph"), icon));
         },
     );
 }
@@ -202,7 +308,8 @@ fn pill(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
     );
 }
 
-/// Minimize, Maximize or Restore, and Close: as tall as the bar, `CAPTION_BUTTON_W` wide.
+/// Minimize, Maximize or Restore, and Close: as tall as the bar, `CAPTION_BUTTON_W` wide, out of
+/// the Tab order as in Windows' own title bars (Alt+Space and Alt+F4 are the keyboard's).
 fn caption_buttons(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
     let [minimize, maximize, restore, close] = &text.caption;
     let (max_icon, max_name) = if app.maximized {
@@ -210,35 +317,37 @@ fn caption_buttons(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
     } else {
         (Icon::ChromeMaximize, maximize)
     };
-    for (key, icon, name, cmd) in [
-        (
-            CAPTION_MIN,
-            Icon::ChromeMinimize,
-            minimize,
-            FrameCmd::Minimize,
-        ),
-        (CAPTION_MAX, max_icon, max_name, FrameCmd::ToggleMaximize),
-        (CAPTION_CLOSE, Icon::ChromeClose, close, FrameCmd::Close),
-    ] {
-        cx.add_with(
-            // Named explicitly, so its glyph is presentational (A3.5 addition 9).
-            Element::button(key, "", Msg::Frame(cmd))
-                .name(name)
-                .style(Style {
-                    align: Align::Center,
-                    justify: Justify::Center,
-                    min: Size {
-                        w: shell::CAPTION_BUTTON_W,
-                        h: shell::TITLE_BAR,
-                    },
-                    ..Style::default()
-                })
-                .look(CAPTION),
-            |cx| {
-                cx.add(Element::glyph(Key::name("glyph"), icon));
-            },
-        );
-    }
+    cx.add_with(Element::caption_buttons(CAPTION_BUTTONS), |cx| {
+        for (key, icon, name, cmd) in [
+            (
+                CAPTION_MIN,
+                Icon::ChromeMinimize,
+                minimize,
+                FrameCmd::Minimize,
+            ),
+            (CAPTION_MAX, max_icon, max_name, FrameCmd::ToggleMaximize),
+            (CAPTION_CLOSE, Icon::ChromeClose, close, FrameCmd::Close),
+        ] {
+            cx.add_with(
+                // Named explicitly, so its glyph is presentational (A3.5 addition 9).
+                Element::button(key, "", Msg::Frame(cmd))
+                    .name(name)
+                    .style(Style {
+                        align: Align::Center,
+                        justify: Justify::Center,
+                        min: Size {
+                            w: shell::CAPTION_BUTTON_W,
+                            h: shell::TITLE_BAR,
+                        },
+                        ..Style::default()
+                    })
+                    .look(CAPTION),
+                |cx| {
+                    cx.add(Element::glyph(Key::name("glyph"), icon));
+                },
+            );
+        }
+    });
 }
 
 /// The switcher's menu under the pill: each target, the active one checked, then Refresh list
@@ -269,11 +378,63 @@ pub fn switcher(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
     });
 }
 
-/// Overview: the page's title, an info bar's line if `--target` didn't resolve, and the facts.
-fn page(text: &ShellText, cx: &mut Cx<'_, Msg>) {
+/// The rail: the pages in 3.2, Overview and Activity (Settings is ⚙'s). Collapsed, items are icons
+/// only, named and tipped by their label.
+fn rail(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
+    let collapsed = app.rail_collapsed();
+    let space = tokens::SPACE;
+    let width = if collapsed {
+        shell::RAIL_COLLAPSED_W
+    } else {
+        shell::RAIL_W
+    };
+    cx.add_with(
+        Element::list(RAIL)
+            .style(Style {
+                width: Dim::Fixed(width),
+                padding: Insets::all(space[2]),
+                align: Align::Stretch,
+                ..column(space[1])
+            })
+            .name(&text.rail)
+            .landmark(Landmark::Navigation),
+        |cx| {
+            let [overview, activity, _] = &text.nav;
+            for (key, icon, label, route) in [
+                (NAV_OVERVIEW, Icon::Home, overview, Route::Overview),
+                (NAV_ACTIVITY, Icon::History, activity, Route::Activity),
+            ] {
+                let on = app.route == route;
+                let mut item = Element::button(key, label, Msg::Navigate(route))
+                    .selected(on)
+                    .style(Style {
+                        min: Size {
+                            w: 0.0,
+                            h: shell::RAIL_ITEM,
+                        },
+                        padding: Insets::xy(space[3], 0.0),
+                        ..row(space[3])
+                    })
+                    .look(if on { RAIL_SELECTED } else { Look::SUBTLE });
+                if collapsed {
+                    item = item.tooltip(label);
+                }
+                cx.add_with(item, |cx| {
+                    cx.add(Element::glyph(Key::name("glyph"), icon));
+                    if !collapsed {
+                        cx.add(Element::text(Key::name("label"), label));
+                    }
+                });
+            }
+        },
+    );
+}
+
+/// The page for the route: its title, an info bar's line if there's one, then its content.
+fn page(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
     let space = tokens::SPACE;
     cx.add_with(
-        Element::stack(Key::name("page"))
+        Element::stack(PAGE)
             .style(Style {
                 grow: 1.0,
                 padding: Insets::all(shell::PAGE_PAD),
@@ -294,27 +455,93 @@ fn page(text: &ShellText, cx: &mut Cx<'_, Msg>) {
             if !text.info.is_empty() {
                 cx.add(
                     Element::text(Key::name("info"), &text.info)
-                        .text_style(TextStyle { wrap: true, ..BODY })
+                        .text_style(TextStyle {
+                            wrap: true,
+                            ..BODY_TEXT
+                        })
                         .look(Look {
                             ink: Tone::Warn,
                             ..Look::PLAIN
                         }),
                 );
             }
-            cx.add_with(
-                Element::stack(Key::name("facts")).style(column(space[1])),
-                |cx| {
-                    for (n, (label, value)) in (0u64..).zip(&text.facts) {
-                        cx.add_with(Element::stack(Key::index(n)).style(row(space[2])), |cx| {
-                            cx.add(Element::text(Key::name("label"), label).look(Look {
+            match app.route {
+                Route::Overview => overview(text, cx),
+                Route::Activity => {
+                    cx.add(
+                        Element::text(Key::name("empty"), &text.activity_empty)
+                            .text_style(TextStyle {
+                                wrap: true,
+                                ..BODY_TEXT
+                            })
+                            .look(Look {
                                 ink: Tone::TextSecondary,
                                 ..Look::PLAIN
-                            }));
-                            cx.add(Element::text(Key::name("value"), value));
-                        });
+                            }),
+                    );
+                }
+                Route::Settings => appearance(app, text, cx),
+            }
+        },
+    );
+}
+
+/// Overview: the active target's facts.
+fn overview(text: &ShellText, cx: &mut Cx<'_, Msg>) {
+    let space = tokens::SPACE;
+    cx.add_with(
+        Element::stack(Key::name("facts")).style(column(space[1])),
+        |cx| {
+            for (n, (label, value)) in (0u64..).zip(&text.facts) {
+                cx.add_with(Element::stack(Key::index(n)).style(row(space[2])), |cx| {
+                    cx.add(Element::text(Key::name("label"), label).look(Look {
+                        ink: Tone::TextSecondary,
+                        ..Look::PLAIN
+                    }));
+                    cx.add(Element::text(Key::name("value"), value));
+                });
+            }
+        },
+    );
+}
+
+/// Settings › Appearance: the theme (Windows', light or dark) and glass, each applied live.
+fn appearance(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
+    let space = tokens::SPACE;
+    cx.add(
+        Element::text(Key::name("appearance"), &text.appearance)
+            .text_style(SECTION)
+            .heading(2),
+    );
+    cx.add_with(
+        Element::stack(Key::name("theme-row")).style(column(space[2])),
+        |cx| {
+            cx.add(Element::text(Key::name("label"), &text.theme));
+            cx.add_with(
+                Element::radios(THEME)
+                    .name(&text.theme)
+                    .style(column(space[1])),
+                |cx| {
+                    for ((n, pref), label) in (0u64..)
+                        .zip([ThemePref::System, ThemePref::Light, ThemePref::Dark])
+                        .zip(&text.themes)
+                    {
+                        cx.add(Element::radio(
+                            Key::index(n),
+                            label,
+                            app.prefs.theme == pref,
+                            Msg::Prefs(PrefsMsg::Theme(pref)),
+                        ));
                     }
                 },
             );
         },
     );
+    let on = app.prefs.glass == Glass::Auto;
+    cx.add(Element::toggle(
+        GLASS,
+        &text.glass,
+        if on { Tri::On } else { Tri::Off },
+        Msg::Prefs(PrefsMsg::Glass(if on { Glass::Off } else { Glass::Auto })),
+    ));
 }

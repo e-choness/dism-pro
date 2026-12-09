@@ -3035,7 +3035,9 @@ public static class FrameGate {
 }
 '@
 # dismpro.exe draws its title bar: WM_NCHITTEST answers the caption, the three buttons and the top
-# border at points computed from the tokens (52 epx bar, 46 epx buttons); UI Automation sees one
+# border at points computed from the tokens (52 epx bar, 46 epx caption buttons; the drag area ends
+# 254 epx from the right, past Activity and Settings at 40 epx with 12 epx gaps, and is at least
+# DRAG_MIN wide, so 262 epx in is the caption whatever the pill's width); UI Automation sees one
 # Minimize, Maximize and Close each (no stale system title bar); Maximize fills the work area
 # exactly and turns into Restore; Close closes. Snap layouts aren't checked: the runner's shell
 # may not show the flyout (A5.3).
@@ -3057,7 +3059,7 @@ try {
     $w = $c.Right
     $y = [int](26 * $s)
     $want = [ordered]@{
-        'caption (2)'        = @([int]($w / 2), $y, 2)
+        'caption (2)'        = @([int]($w - 262 * $s), $y, 2)
         'Minimize (8)'       = @([int]($w - 115 * $s), $y, 8)
         'Maximize (9)'       = @([int]($w - 69 * $s), $y, 9)
         'Close (20)'         = @([int]($w - 23 * $s), $y, 20)

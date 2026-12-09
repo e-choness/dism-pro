@@ -11,13 +11,13 @@
 use std::path::PathBuf;
 
 use dpro_app::{
-    app::{App, Msg},
+    app::{App, Msg, PrefsMsg, Route},
     engine::{EngineEvent, Facts, TargetKey, TargetRow},
-    prefs::UiState,
+    prefs::{ThemePref, UiState},
 };
 use dpro_core::{id::TargetId, plan::OsBuild, target::Target};
 use dpro_ui::{
-    FakeText, Key, Motion, Point, Size, Ui,
+    FakeText, Input, Key, KeyCode, KeyEvent, Mods, Motion, Point, Size, Tri, Ui,
     tokens::shell as shell_tokens,
     views::shell::{self, Part, ShellText, view},
 };
@@ -113,7 +113,8 @@ fn the_pill_waits_for_discovery_then_names_the_target() {
     ];
     assert_eq!(shown(&ui, &detail), t.pill_detail);
     let value = [
-        Key::name("page"),
+        shell::BODY,
+        shell::PAGE,
         Key::name("facts"),
         Key::index(0),
         Key::name("value"),
@@ -125,11 +126,17 @@ fn the_pill_waits_for_discovery_then_names_the_target() {
 fn an_info_line_shows_only_when_there_is_one() {
     let app = App::new(UiState::default(), false);
     let ui = built(&app, &text("No Windows found"));
-    assert!(ui.find(&[Key::name("page"), Key::name("info")]).is_none());
+    assert!(
+        ui.find(&[shell::BODY, shell::PAGE, Key::name("info")])
+            .is_none()
+    );
     let mut t = text("No Windows found");
     t.info = "“nowhere” isn't a Windows installation DISM Pro can open.".into();
     let ui = built(&app, &t);
-    assert_eq!(shown(&ui, &[Key::name("page"), Key::name("info")]), t.info);
+    assert_eq!(
+        shown(&ui, &[shell::BODY, shell::PAGE, Key::name("info")]),
+        t.info
+    );
 }
 
 /// TD-0009 A5.5's hit test, as the window asks it: the bar and what in it isn't interactive drag;
@@ -170,13 +177,17 @@ fn the_title_bar_drags_except_on_the_pill_and_its_buttons_are_parts() {
     ];
     let mut x = 0.0;
     for (key, want) in buttons {
-        let r = rect(&[shell::TITLE_BAR, key]);
+        let r = rect(&[shell::TITLE_BAR, shell::CAPTION_BUTTONS, key]);
         assert_eq!(part(at(r)), Some(want));
         assert!(r.x > x, "{want:?} follows the one before");
         assert!(r.w >= shell_tokens::CAPTION_BUTTON_W && r.h >= shell_tokens::TITLE_BAR);
         x = r.x;
     }
-    let close = rect(&[shell::TITLE_BAR, shell::CAPTION_CLOSE]);
+    let close = rect(&[
+        shell::TITLE_BAR,
+        shell::CAPTION_BUTTONS,
+        shell::CAPTION_CLOSE,
+    ]);
     assert!(
         (close.x + close.w - (bar.x + bar.w)).abs() < 0.5,
         "Close ends the bar"
@@ -186,4 +197,133 @@ fn the_title_bar_drags_except_on_the_pill_and_its_buttons_are_parts() {
         y: bar.y + bar.h + 40.0,
     };
     assert_eq!(part(below), None, "the page");
+    // G1's caption probe (ui-gates.ps1, Custom frame): 262 epx in from the right, 26 down.
+    let probe = Point {
+        x: bar.x + bar.w - 262.0,
+        y: bar.y + 26.0,
+    };
+    assert_eq!(part(probe), Some(Part::Caption), "G1's caption probe drags");
+    for key in [shell::RAIL_TOGGLE, shell::BAR_ACTIVITY, shell::BAR_SETTINGS] {
+        assert_eq!(
+            part(at(rect(&[shell::TITLE_BAR, key]))),
+            None,
+            "{key:?} clicks"
+        );
+    }
+}
+
+/// TD-0009 A5.4: Tab goes round the bar's pill and never lands on a caption button, as in
+/// Windows' own title bars.
+#[test]
+fn tab_skips_the_caption_buttons() {
+    let app = App::new(UiState::default(), false);
+    let mut ui = built(&app, &text("This PC"));
+    let pill = ui.find(&[shell::TITLE_BAR, shell::PILL]).expect("the pill");
+    let caption = [shell::CAPTION_MIN, shell::CAPTION_MAX, shell::CAPTION_CLOSE].map(|key| {
+        ui.find(&[shell::TITLE_BAR, shell::CAPTION_BUTTONS, key])
+            .expect("a button")
+    });
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        let mut out = Vec::new();
+        ui.dispatch(
+            Input::Key(KeyEvent {
+                key: KeyCode::Tab,
+                down: true,
+                mods: Mods::default(),
+            }),
+            &mut out,
+        );
+        seen.push(ui.focus());
+    }
+    assert!(
+        seen.contains(&Some(pill)),
+        "the pill is a Tab stop: {seen:?}"
+    );
+    for button in caption {
+        assert!(
+            !seen.contains(&Some(button)),
+            "{button:?} is no Tab stop: {seen:?}"
+        );
+    }
+}
+
+/// TD-0009 A5.4 (slice 5c): the rail selects the current route; collapsed, it's 56 epx of icons,
+/// each still named by its label.
+#[test]
+fn the_rail_selects_the_route_and_collapses_to_named_icons() {
+    let mut app = App::new(UiState::default(), false);
+    let mut t = text("This PC");
+    t.nav = ["Overview".into(), "Activity".into(), "Settings".into()];
+    let item = |key| [shell::BODY, shell::RAIL, key];
+    let selected = |ui: &Ui<Msg>, key| {
+        ui.info(ui.find(&item(key)).expect("a rail item"))
+            .expect("its info")
+            .selected
+    };
+    let ui = built(&app, &t);
+    assert_eq!(selected(&ui, shell::NAV_OVERVIEW), Some(true));
+    assert_eq!(selected(&ui, shell::NAV_ACTIVITY), Some(false));
+    let rail = ui
+        .info(ui.find(&[shell::BODY, shell::RAIL]).expect("the rail"))
+        .expect("info");
+    assert!(
+        (rail.rect.w - shell_tokens::RAIL_W).abs() < 0.5,
+        "{:?}",
+        rail.rect
+    );
+
+    app.update(Msg::Navigate(Route::Activity), &mut Vec::new());
+    app.update(Msg::Prefs(PrefsMsg::ToggleRail), &mut Vec::new());
+    let ui = built(&app, &t);
+    assert_eq!(selected(&ui, shell::NAV_ACTIVITY), Some(true));
+    let rail = ui
+        .info(ui.find(&[shell::BODY, shell::RAIL]).expect("the rail"))
+        .expect("info");
+    assert!(
+        (rail.rect.w - shell_tokens::RAIL_COLLAPSED_W).abs() < 0.5,
+        "{:?}",
+        rail.rect
+    );
+    let mut path = item(shell::NAV_ACTIVITY).to_vec();
+    assert_eq!(shown(&ui, &path), "Activity", "named by its label");
+    path.push(Key::name("label"));
+    assert!(ui.find(&path).is_none(), "no label text when collapsed");
+}
+
+/// TD-0009 A5.4 (slice 5c): Settings › Appearance shows the saved theme picked and glass's
+/// switch, and its messages are the preferences'.
+#[test]
+fn appearance_shows_the_saved_theme_and_glass() {
+    let mut app = App::new(UiState::default(), false);
+    app.update(Msg::Navigate(Route::Settings), &mut Vec::new());
+    app.update(
+        Msg::Prefs(PrefsMsg::Theme(ThemePref::Dark)),
+        &mut Vec::new(),
+    );
+    let mut t = text("This PC");
+    t.themes = ["System".into(), "Light".into(), "Dark".into()];
+    t.glass = "Glass".into();
+    let ui = built(&app, &t);
+    let page = [shell::BODY, shell::PAGE];
+    let theme = |n: u64| {
+        let path = [
+            page[0],
+            page[1],
+            Key::name("theme-row"),
+            shell::THEME,
+            Key::index(n),
+        ];
+        ui.info(ui.find(&path).expect("a theme choice"))
+            .expect("info")
+            .selected
+    };
+    assert_eq!(
+        [theme(0), theme(1), theme(2)],
+        [Some(false), Some(false), Some(true)]
+    );
+    let glass = ui
+        .info(ui.find(&[page[0], page[1], shell::GLASS]).expect("glass"))
+        .expect("info");
+    assert_eq!((glass.text, glass.check), ("Glass", Tri::On));
 }

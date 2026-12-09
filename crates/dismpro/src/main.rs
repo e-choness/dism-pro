@@ -44,7 +44,7 @@ fn main() -> ExitCode {
 mod win {
     use std::process::ExitCode;
 
-    use dpro_app::{app::App, engine::EngineEvent, prefs::Glass};
+    use dpro_app::{app::App, engine::EngineEvent};
     use dpro_ui::{
         materials::GlassPref,
         platform::{self, DirectWrite, Host},
@@ -97,7 +97,7 @@ mod win {
             return ExitCode::FAILURE;
         };
         let glass = match probe_args.materials {
-            ForceMaterials::Auto if prefs.glass == Glass::Off => GlassPref::Off,
+            // Settings › Appearance's glass is the model's (`Model::glass`), applied live.
             ForceMaterials::Auto => GlassPref::Auto,
             ForceMaterials::Solid => GlassPref::Off,
             ForceMaterials::Glass => GlassPref::Force,

@@ -414,8 +414,9 @@ impl<M> Ui<M> {
             // UI Automation's Window with IsDialog (TD-0009 A3.5 addition 12).
             Role::Container if n.is_dialog() => AkRole::Dialog,
             Role::Container => match n.group {
-                // A table's rows' viewport: the client leaves it out, so its rows are the grid's.
-                Some(Group::Rows) => AkRole::GenericContainer,
+                // A table's rows' viewport: the client leaves it out, so its rows are the grid's; and
+                // the caption buttons' row, so they're the title bar's (A5.4).
+                Some(Group::Rows | Group::Caption) => AkRole::GenericContainer,
                 Some(Group::Tabs) => AkRole::TabList,
                 Some(Group::Radios) => AkRole::RadioGroup,
                 Some(Group::List) => AkRole::List,

@@ -25,9 +25,27 @@ shell-target-row = { $kind } · { $path }
 shell-target-refresh = Refresh list
 shell-target-choose-folder = Choose a folder…
 
-## Pages.
+## The rail and the pages.
 
+shell-nav-pages = Pages
 shell-nav-overview = Overview
+shell-nav-activity = Activity
+shell-nav-settings = Settings
+shell-rail-show = Show page names
+shell-rail-hide = Hide page names
+
+## Activity, until jobs reach it (slice 5d).
+
+shell-activity-empty = Changes DISM Pro makes will show here.
+
+## Settings › Appearance.
+
+shell-settings-appearance = Appearance
+shell-settings-theme = Theme
+shell-settings-theme-system = Use Windows’ setting
+shell-settings-theme-light = Light
+shell-settings-theme-dark = Dark
+shell-settings-glass = Transparency (glass)
 
 ## Overview: the active target's facts.
 

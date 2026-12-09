@@ -10,14 +10,16 @@ use std::fmt::Display;
 
 use dpro_app::{
     Rev,
-    app::{App, Effect, FrameCmd, Msg, TargetMsg},
+    app::{App, Effect, FrameCmd, Msg, Route, TargetMsg},
     engine::{EngineEvent, TargetRow},
+    prefs::{Glass, ThemePref},
     targets::PillState,
 };
 use dpro_cli_fmt::messages::Messages;
 use dpro_core::target::Target;
 use dpro_ui::{
-    Cx, Key, Popup, PopupKind,
+    Cx, Key, Popup, PopupKind, Scheme,
+    materials::GlassPref,
     platform::{Model, Waker},
     views::shell::{self as shell_view, Part, ShellText, view},
 };
@@ -119,7 +121,32 @@ impl Shell {
         }
         let t = &mut self.text;
         t.title = m.text("shell-title");
-        t.page_title = m.text("shell-nav-overview");
+        t.nav = [
+            m.text("shell-nav-overview"),
+            m.text("shell-nav-activity"),
+            m.text("shell-nav-settings"),
+        ];
+        let [overview, activity, settings] = &t.nav;
+        t.page_title.clone_from(match self.app.route {
+            Route::Overview => overview,
+            Route::Activity => activity,
+            Route::Settings => settings,
+        });
+        t.rail = m.text("shell-nav-pages");
+        t.rail_toggle = m.text(if self.app.rail_collapsed() {
+            "shell-rail-show"
+        } else {
+            "shell-rail-hide"
+        });
+        t.activity_empty = m.text("shell-activity-empty");
+        t.appearance = m.text("shell-settings-appearance");
+        t.theme = m.text("shell-settings-theme");
+        t.themes = [
+            m.text("shell-settings-theme-system"),
+            m.text("shell-settings-theme-light"),
+            m.text("shell-settings-theme-dark"),
+        ];
+        t.glass = m.text("shell-settings-glass");
         t.caption = [
             m.text("shell-caption-minimize"),
             m.text("shell-caption-maximize"),
@@ -283,6 +310,23 @@ impl Model for Shell {
     /// A disk, a VHD or media came or went: discovery runs again, keeping the targets' keys.
     fn volumes_changed(&mut self) {
         self.update(Msg::Target(TargetMsg::Refresh));
+    }
+
+    /// Settings › Appearance's theme.
+    fn scheme(&self) -> Option<Scheme> {
+        match self.app.prefs.theme {
+            ThemePref::System => None,
+            ThemePref::Light => Some(Scheme::Light),
+            ThemePref::Dark => Some(Scheme::Dark),
+        }
+    }
+
+    /// Settings › Appearance's glass.
+    fn glass(&self) -> Option<GlassPref> {
+        Some(match self.app.prefs.glass {
+            Glass::Auto => GlassPref::Auto,
+            Glass::Off => GlassPref::Off,
+        })
     }
 
     /// Choose a folder…'s system dialog. Without one (`WinPE`) nothing opens yet: the in-app
