@@ -5,10 +5,10 @@
 
 use accesskit::{ActionHandler, ActionRequest, Point};
 use accesskit_consumer::{FullNodeId, Tree};
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 use std::fmt::{Debug, Formatter};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, atomic::AtomicBool};
-use windows::core::ComObject;
+use windows::{Win32::UI::WindowsAndMessaging::IsWindowVisible, core::ComObject};
 
 use crate::{node::PlatformNode, util::*, window_handle::WindowHandle};
 // dpro: a table's rows realized on request (PATCHES.md, 6).
@@ -43,6 +43,9 @@ pub(crate) struct Context {
     pub(crate) action_handler: Arc<dyn ActionHandlerNoMut + Send + Sync>,
     pub(crate) is_placeholder: AtomicBool,
     platform_nodes: Mutex<HashMap<FullNodeId, ComObject<PlatformNode>>>,
+    // dpro: the menus and tooltips whose opened event was raised and whose closed event wasn't
+    // yet (PATCHES.md, 12 and 13).
+    open: Mutex<HashSet<FullNodeId>>,
 }
 
 impl Debug for Context {
@@ -69,7 +72,27 @@ impl Context {
             action_handler,
             is_placeholder: AtomicBool::new(is_placeholder),
             platform_nodes: Mutex::new(HashMap::new()),
+            open: Mutex::new(HashSet::new()),
         })
+    }
+
+    // dpro: one opened event per menu or tooltip until it closes, and none while the window is
+    // hidden (PATCHES.md, 12 and 13). Spike runs 45518426068 and 48353534289 heard MenuOpened and
+    // ToolTipOpened once at a popup window's first open, which this adapter doesn't raise (its
+    // tree is the answer to UI Automation's first ask), and twice at every reopen: UI Automation
+    // raises it itself as the window shows.
+    /// Whether `id`'s opened event is due here: its window is visible (a hidden window's is
+    /// raised by UI Automation as the window shows), and it isn't open yet, and now is.
+    pub(crate) fn opens(&self, id: FullNodeId) -> bool {
+        // SAFETY: reads the window's style only; a destroyed window's handle answers false.
+        let visible = unsafe { IsWindowVisible(self.hwnd.0) }.as_bool();
+        visible && self.open.lock().unwrap().insert(id)
+    }
+
+    /// `id` closed (its closed event is raised either way: a menu a client read before the
+    /// adapter was active was never opened here, and still closes).
+    pub(crate) fn closes(&self, id: FullNodeId) {
+        self.open.lock().unwrap().remove(&id);
     }
 
     pub(crate) fn read_tree(&self) -> RwLockReadGuard<'_, Tree> {

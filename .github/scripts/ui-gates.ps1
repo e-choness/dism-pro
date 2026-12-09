@@ -119,12 +119,43 @@ raw-API baseline, measured in this job, so it holds on whatever machine the runn
       first change; Esc closes it and focus goes back to "Review changes". Those are gates. A
       second run under --ui-probe idle counts the slide's frame timers: 12 with animations on
       (U16), none off; advisory, as the runner's timing is.
+  Composites: picker dialog (TD-0009 A3.5 (12), slice 6e): the file dialog probe
+      (crates/dpro-win/examples/file_dialog_t3.rs), choosing a folder, then a file. The system
+      dialog, found through UIA by its title, is owned by the probe's window and disables it; the
+      probe's tree answers through UIA while it's up; Invoke on Cancel closes it, the probe
+      reports Ok(None) and the timer wakes its window heard through the modal loop, and afterwards
+      the window is enabled and its tree answers again. Those are gates; Cancel to the answer is
+      advisory (100 ms).
+  Composites: picker U19 (TD-0009 A3.5 (12), A3.7 U19, slice 6e): the picker probe
+      (examples/picker.rs) over a folder under %TEMP% holding one folder of 10,000 folders. As the
+      app is, Enter on "Browse..." shows the system dialog "Choose a folder", owned by the probe's
+      window, and Cancel in it leaves the page as it was, Browse... focused. With --in-app (no
+      system dialog, as in WinPE), Enter on "Browse..." opens the Group "Choose a folder" (a region
+      landmark), focus in its Edit "Path", whose Value is the folder; its DataGrid lists the one
+      folder; Enter on that row lists all 10,000 (GridPattern's RowCount, within 10 s); Esc closes
+      it and focus goes back to "Browse...". Those are gates. Enter to the first screen of rows and
+      to all 10,000 are advisory (U19: the first screen <= 50 ms, U3), as the runner's NTFS is.
   Accessibility depth, notifications (TD-0009 A4.5, A4.7 U23, slice 7b): the shell with
       --job-ms 4000, whose drawer job runs 4 s from the drawer opening. A COM IUIAutomation5 client
       (managed UIA can't hear notifications) subscribes to the window's notifications, and Invoke on
       Review changes opens the drawer. Gates: exactly one progress notification over the job, at
       2 s or later, saying "Apply 20 changes: N0 percent", kind Other, processing MostRecent,
       activity DismPro.Progress.0. Its delivery after the step was due is advisory (U23: 100 ms).
+  Accessibility depth, focus (TD-0009 A4.4, A4.7 U23, slice 7c): the drawer probe. Esc closes the
+      drawer and focus goes back to "Review changes" (its scope's FocusMemo); Delete drops the
+      focused first change and focus goes to the next, "Windows Update cache" (the successor rule).
+      Both are gates, read back through UIA within 2 s. The FocusChanged event to the opener after
+      Esc, heard by a managed UIA focus handler on an MTA thread, is advisory (U23: 100 ms).
+  Accessibility depth, menus (TD-0009 A4.5, A4.4, slice 7c): the shell, and a COM IUIAutomation
+      client on the desktop's subtree for MenuOpened, MenuClosed, ToolTipOpened and ToolTipClosed
+      (the adapter's PATCHES.md 12 and 13). Each popup opens once first, since the first open
+      activates its window's adapter with no opened event. Gates, each heard within 2 s: Esc
+      closing a row's menu raises MenuClosed; Shift+F10 again raises MenuOpened on the Menu
+      "Row"; Esc again raises MenuClosed, exactly one of each for that open. The pointer leaving
+      Review changes raises ToolTipClosed, resting on it again ToolTipOpened with the tip's text,
+      and leaving again ToolTipClosed. Shift+Tab back onto Review changes raises ToolTipOpened;
+      that keyboard tip stays past ten double-click times with no ToolTipClosed (A4.4), and Esc
+      raises it. The events' times are advisory (100 ms).
 
 The probe target is dpro-ui's `shell` example until roadmap 3.2 gives dismpro.exe its shell.
 Results go to annotations and the job summary; the raw reports and screenshots go to -Out, which
@@ -2009,6 +2040,270 @@ $ok = $checks.Count -gt 0 -and -not ($checks.Values -contains $false)
 Publish 'Composites: drawer' $lines $ok
 if (-not $ok) { $failed++ }
 
+# Composites: picker dialog (TD-0009 A3.5 (12), A3.9, slice 6e) ------------------------------------
+# G1's picker dialog check, on the file dialog probe (crates/dpro-win/examples/file_dialog_t3.rs),
+# once choosing a folder and once a file (two file types), starting in %TEMP%. The probe's window
+# asks for the system dialog as the GUI does (WindowCx::pick, shown once its handler returned).
+# Gates: a Window named by the probe's title is found through UIA, owned by the probe's window
+# (GW_OWNER), which it disables while up (modal); the probe's own tree still answers through UIA
+# while it's up (its Button reads "pick: asked": AccessKit's provider while the UI thread is in
+# the dialog's single-threaded apartment, A3.5 (12)'s verify); Invoke on its Cancel button
+# (AutomationId 2, IDCANCEL, else the Button "Cancel") closes it; the probe reports
+# picked=cancelled (the Ok(None) mapping), and ticks >= 1, the timer wakes its window heard through
+# the dialog's modal loop; afterwards its window is enabled again and its Button reads
+# "pick: cancelled" through UIA (the tree served after the apartment was left). The time from
+# Invoke to the report is advisory (100 ms). A screenshot of each dialog goes to -Out.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class FileDialogGateWin32 {
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowEnabled(IntPtr hwnd);
+}
+'@
+# What UIA sees of a window, for a report: its descendants' count and the first 24 as type "name" #id.
+function Format-UiaView($Element) {
+    try {
+        $all = @($Element.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition))
+        $seen = @($all | Select-Object -First 24 | ForEach-Object { '{0} "{1}" #{2}' -f $_.Current.ControlType.ProgrammaticName.Replace('ControlType.', ''), $_.Current.Name, $_.Current.AutomationId })
+        "$($all.Count) descendants: $($seen -join '; ')"
+    } catch { "UIA's view failed: $($_.Exception.Message)" }
+}
+# Cancels a system file dialog as its Cancel button does: Invoke on that button when UIA shows it
+# within 3 s (AutomationId 2, else a Button named Cancel), else WM_COMMAND IDCANCEL posted to the
+# dialog's window, which is what the button sends. Spike run 45518426068: the runner's UIA showed no
+# Cancel button for 5 s, so how the cancel went is reported, and the gates read the probe's answer.
+# Returns @{ How = 'Invoke' or 'IDCANCEL'; Sent = a stopwatch started as the cancel was sent }.
+function Invoke-DialogCancel($Dialog, [IntPtr] $Hwnd) {
+    $cancelId = [Windows.Automation.AndCondition]::new(
+        [Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, $types::Button),
+        [Windows.Automation.PropertyCondition]::new($ae::AutomationIdProperty, '2'))
+    $script:dialogCancel = $null
+    $null = Wait-Until {
+        try {
+            $script:dialogCancel = $Dialog.FindFirst([Windows.Automation.TreeScope]::Descendants, $cancelId)
+            if ($null -eq $script:dialogCancel) { $script:dialogCancel = Find-First $Dialog $types::Button 'Cancel' }
+        } catch { $script:dialogCancel = $null }
+        $null -ne $script:dialogCancel
+    } 3000
+    if ($null -ne $script:dialogCancel) {
+        try {
+            $sent = [Diagnostics.Stopwatch]::StartNew()
+            (Get-Pattern $script:dialogCancel ([Windows.Automation.InvokePattern]::Pattern)).Invoke()
+            return @{ How = 'Invoke'; Sent = $sent }
+        } catch { }
+    }
+    $sent = [Diagnostics.Stopwatch]::StartNew()
+    [void][UiaGateWin32]::PostMessageW($Hwnd, 0x0111, [IntPtr] 2, [IntPtr]::Zero) # WM_COMMAND, IDCANCEL
+    @{ How = 'IDCANCEL'; Sent = $sent }
+}
+$fileDialogExe = Join-Path $Bin 'file_dialog_t3.exe'
+$fileDialogProbe = 'DISM Pro file dialog probe'
+# Start-Process joins its arguments with spaces and quotes none.
+function Format-Arg([string] $Value) { if ($Value -match '\s') { "`"$Value`"" } else { $Value } }
+
+$lines = @("Picker dialog on the file dialog probe, choosing a folder and a file from %TEMP% (the checks are gates; Invoke on Cancel to the probe's answer is advisory: 100 ms)")
+$checks = [ordered]@{}
+foreach ($mode in @('folder', 'file')) {
+    $title = "DISM Pro probe: choose a $mode"
+    $report = Join-Path $Out "file-dialog-$mode.txt"
+    $p = $null
+    $owner = [IntPtr]::Zero
+    try {
+        if (-not (Test-Path $fileDialogExe)) { throw "missing $fileDialogExe (docker compose run --rm t3-tools builds it)" }
+        Remove-Item $report -ErrorAction SilentlyContinue
+        $p = Start-Process -FilePath $fileDialogExe -ArgumentList @('--mode', $mode, '--start', (Format-Arg $env:TEMP), '--out', (Format-Arg $report)) -PassThru
+        $null = $p.Handle
+        $shown = Wait-Until {
+            $script:fileDialogOwner = [UiaGateWin32]::FindWindowW('dismpro.window', $fileDialogProbe)
+            $script:fileDialogOwner -ne [IntPtr]::Zero -and [UiaGateWin32]::IsWindowVisible($script:fileDialogOwner)
+        } 30000
+        if (-not $shown) { throw "the probe showed no window in 30 s ($(if ($p.HasExited) { "exited with code $($p.ExitCode)" } else { 'still running' }))" }
+        $owner = $script:fileDialogOwner
+        $ownerRoot = $ae::FromHandle($owner)
+        # The dialog: a Window named by its title, under its owner in UIA's tree or else the desktop.
+        $named = [Windows.Automation.AndCondition]::new(
+            [Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, $types::Window),
+            [Windows.Automation.PropertyCondition]::new($ae::NameProperty, $title))
+        $found = Wait-Until {
+            $script:fileDialog = $ownerRoot.FindFirst([Windows.Automation.TreeScope]::Children, $named)
+            if ($null -eq $script:fileDialog) { $script:fileDialog = $ae::RootElement.FindFirst([Windows.Automation.TreeScope]::Children, $named) }
+            $null -ne $script:fileDialog
+        } 15000
+        $checks["${mode}: a Window `"$title`" shows (UIA)"] = $found
+        if (-not $found) {
+            if (Test-Path $report) { $lines += "  ${mode}: the probe answered with no dialog: $((Get-Content $report) -join ' ')" }
+            throw "no Window `"$title`" in 15 s"
+        }
+        $dialog = $script:fileDialog
+        $dialogHwnd = [IntPtr] $dialog.Current.NativeWindowHandle
+        $checks["${mode}: owned by the probe's window, which it disables"] = [FileDialogGateWin32]::GetWindow($dialogHwnd, 4) -eq $owner -and -not [FileDialogGateWin32]::IsWindowEnabled($owner) # GW_OWNER
+        # The probe's Button, a child of its window's element: an owned dialog may be one too, and
+        # its own buttons further down.
+        $statusButton = [Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, $types::Button)
+        $status = { $b = $ownerRoot.FindFirst([Windows.Automation.TreeScope]::Children, $statusButton); if ($null -ne $b) { $b.Current.Name } }
+        $checks["${mode}: the probe's tree answers while it's up"] = Wait-Until { (& $status) -eq 'pick: asked' } 2000
+        $lines += Save-Screen ([PopupGateWin32]::Rect($dialogHwnd)) "file-dialog-$mode.png"
+        $cancelled = Invoke-DialogCancel $dialog $dialogHwnd
+        if ($cancelled.How -ne 'Invoke') { $lines += "  ${mode}: UIA showed no Cancel button, so IDCANCEL was posted; UIA's view: $(Format-UiaView $dialog)" }
+        $answered = Wait-Until { Test-Path $report } 5000
+        $answerMs = $cancelled.Sent.Elapsed.TotalMilliseconds
+        $fields = @{}
+        if ($answered) {
+            foreach ($line in (Get-Content $report)) {
+                $key, $value = $line -split '=', 2
+                $fields[$key] = $value
+            }
+        }
+        $lines += "  ${mode}: $($cancelled.How) on Cancel to the answer $(Format-Ms $answerMs); report: $((Get-Content $report -ErrorAction SilentlyContinue) -join ' ')"
+        $checks["${mode}: Cancel answers Ok(None) (picked=cancelled)"] = $answered -and $fields.picked -eq 'cancelled'
+        $checks["${mode}: the modal loop dispatched the window's timers"] = $answered -and [int] $fields.ticks -ge 1
+        $checks["${mode}: after it, the window is enabled and its tree says so"] = (Wait-Until { [FileDialogGateWin32]::IsWindowEnabled($owner) } 2000) -and (Wait-Until { (& $status) -eq 'pick: cancelled' } 2000)
+    } catch {
+        $lines += "${mode} FAILED: $($_.Exception.Message)"
+        $checks["${mode}: client"] = $false
+    } finally {
+        if ($null -ne $p -and -not $p.HasExited) {
+            if ($owner -ne [IntPtr]::Zero) { [void][UiaGateWin32]::PostMessageW($owner, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) } # WM_CLOSE
+            if (-not $p.WaitForExit(5000)) { $p.Kill(); $lines += "the $mode probe did not close on WM_CLOSE"; $checks["${mode}: closes"] = $false }
+        }
+    }
+}
+foreach ($k in $checks.Keys) { $lines += '{0,-62} {1}' -f $k, (Format-Verdict $checks[$k]) }
+$ok = $checks.Count -gt 0 -and -not ($checks.Values -contains $false)
+Publish 'Composites: picker dialog' $lines $ok
+if (-not $ok) { $failed++ }
+
+# Composites: picker (TD-0009 A3.5 (12), A3.7 U19, A3.9, slice 6e) ---------------------------------
+# G1's picker check through the app's path and U19's wall clock, on the picker probe
+# (crates/dpro-ui/examples/picker.rs, fixtures/picker.rs) over a real folder: %TEMP% gets a folder
+# holding one folder of 10,000 empty folders. First the probe as the app is: Enter on "Browse..."
+# asks for the system dialog through platform::Host, which the window shows once the event is done:
+# a Window "Choose a folder" owned by the probe's window; Invoke on its Cancel (AutomationId 2, else
+# the Button "Cancel") leaves the page as it was ("No folder chosen", no sheet) with Browse...
+# focused. Then the probe with --in-app, whose window answers every pick Unavailable as a WinPE
+# without the dialog does: Enter on "Browse..." opens the in-app picker, the Group "Choose a folder"
+# (a region landmark), with focus in its Edit "Path", whose Value is the folder; the DataGrid lists
+# the one folder, listed by dpro_app::picker::FsLister's threads; Enter on its row opens it, and
+# GridPattern's RowCount comes to all 10,000; Esc closes the sheet, and focus goes back to
+# "Browse...". Those are gates. Enter to the first screen of rows (RowCount past the one row it
+# had) and to all 10,000 are advisory (U19: the first screen <= 50 ms, U3), as the runner's NTFS is.
+# A screenshot of the system dialog goes to -Out.
+$pickerExe = Join-Path $Bin 'picker.exe'
+$browseName = "Browse$([char]0x2026)"
+$bigName = 'Ten thousand'
+$pickerTree = Join-Path ([IO.Path]::GetTempPath()) "dpro-u19-$PID"
+$lines = @("Picker on the picker probe at $Size over 10,000 folders under %TEMP%, with the system dialog and then --in-app (the checks are gates; the times are advisory: U19, Enter to the first screen of rows in UIA <= 50 ms)")
+$checks = [ordered]@{}
+$p = $null
+$pickerHwnd = [IntPtr]::Zero
+# Starts the picker probe ($script:p) with $Extra after its folder and size, and waits for its
+# window ($script:pickerHwnd, $script:root) and its Button "Browse..." ($script:browse), focused.
+function Start-PickerProbe([string[]] $Extra) {
+    $script:pickerHwnd = [IntPtr]::Zero
+    $script:p = Start-Process -FilePath $pickerExe -ArgumentList (@('--start', ('"{0}"' -f $pickerTree), '--size', $Size) + $Extra) -PassThru
+    $null = $script:p.Handle
+    $shown = Wait-Until {
+        $script:pickerHwnd = [UiaGateWin32]::FindWindowW('dismpro.window', 'DISM Pro picker probe')
+        $script:pickerHwnd -ne [IntPtr]::Zero -and [UiaGateWin32]::IsWindowVisible($script:pickerHwnd)
+    } 30000
+    if (-not $shown) { throw "the picker probe showed no window in 30 s ($(if ($script:p.HasExited) { "exited with code $($script:p.ExitCode)" } else { 'still running' }))" }
+    $script:root = $ae::FromHandle($script:pickerHwnd)
+    $script:browse = $null
+    if (-not (Wait-Until { $script:browse = Find-First $script:root $types::Button $browseName; $null -ne $script:browse } 10000)) { throw "no Button `"$browseName`" in 10 s" }
+    [void][GlassGateWin32]::Activate($script:pickerHwnd)
+    $script:browse.SetFocus()
+    if (-not (Wait-Until { $script:browse.Current.HasKeyboardFocus } 2000)) { throw "`"$browseName`" took no focus in 2 s" }
+}
+# Closes the picker probe ($script:p): WM_CLOSE, then Kill after 5 s.
+function Stop-PickerProbe {
+    if ($null -ne $script:p -and -not $script:p.HasExited) {
+        if ($script:pickerHwnd -ne [IntPtr]::Zero) { [void][UiaGateWin32]::PostMessageW($script:pickerHwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) } # WM_CLOSE
+        if (-not $script:p.WaitForExit(5000)) { $script:p.Kill(); $script:lines += 'the picker probe did not close on WM_CLOSE'; $script:checks['closes'] = $false }
+    }
+    $script:p = $null
+}
+try {
+    if (-not (Test-Path $pickerExe)) { throw "missing $pickerExe (docker compose run --rm t3-tools builds it)" }
+    $big = Join-Path $pickerTree $bigName
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($n in 0..9999) { $null = [IO.Directory]::CreateDirectory((Join-Path $big ('Folder {0:D5}' -f $n))) }
+    $lines += 'made 10,000 folders in {0:N1} s' -f $sw.Elapsed.TotalSeconds
+    # The app's path: the system dialog, asked for by the page and shown once the event is done.
+    Start-PickerProbe @()
+    Send-Key 0x0D
+    $dialogNamed = [Windows.Automation.AndCondition]::new(
+        [Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, $types::Window),
+        [Windows.Automation.PropertyCondition]::new($ae::NameProperty, 'Choose a folder'))
+    $pickerDialog = $null
+    $dialogFound = Wait-Until {
+        $script:pickerDialog = $root.FindFirst([Windows.Automation.TreeScope]::Children, $dialogNamed)
+        if ($null -eq $script:pickerDialog) { $script:pickerDialog = $ae::RootElement.FindFirst([Windows.Automation.TreeScope]::Children, $dialogNamed) }
+        $null -ne $script:pickerDialog
+    } 15000
+    $dialogHwnd = if ($dialogFound) { [IntPtr] $pickerDialog.Current.NativeWindowHandle } else { [IntPtr]::Zero }
+    $checks['Enter on Browse shows the system dialog, owned by the probe'] = $dialogFound -and [FileDialogGateWin32]::GetWindow($dialogHwnd, 4) -eq $pickerHwnd # GW_OWNER
+    if ($dialogFound) {
+        $lines += Save-Screen ([PopupGateWin32]::Rect($dialogHwnd)) 'picker-dialog.png'
+        $cancelled = Invoke-DialogCancel $pickerDialog $dialogHwnd
+        if ($cancelled.How -ne 'Invoke') { $lines += "UIA showed no Cancel button in the dialog, so IDCANCEL was posted; UIA's view: $(Format-UiaView $pickerDialog)" }
+        $checks['Cancel in it leaves the page as it was'] = (Wait-Until {
+            $back = Find-First $root $types::Button $browseName
+            (Find-Elements $root $types::Group 'Choose a folder').Count -eq 0 -and $null -ne (Find-First $root $types::Text 'No folder chosen') -and $null -ne $back -and $back.Current.HasKeyboardFocus
+        } 5000)
+    }
+    Stop-PickerProbe
+    # --in-app: no system dialog, so the page opens the in-app picker (A3.8's fallback).
+    Start-PickerProbe @('--in-app')
+    Send-Key 0x0D
+    $sheet = $null
+    $checks['Enter on Browse opens the Group "Choose a folder"'] = Wait-Until { $script:sheet = Find-First $root $types::Group 'Choose a folder'; $null -ne $script:sheet } 2000
+    if ($null -eq $sheet) { throw 'no Group "Choose a folder" in 2 s' }
+    $path = Find-First $sheet $types::Edit 'Path'
+    if ($null -eq $path) { throw 'no Edit "Path" in the picker' }
+    $checks['focus starts in its Edit "Path"'] = Wait-Until { $path.Current.HasKeyboardFocus } 2000
+    $value = Get-Pattern $path ([Windows.Automation.ValuePattern]::Pattern)
+    $checks['the Edit''s Value is the folder'] = Wait-Until { $value.Current.Value -eq $pickerTree } 2000
+    $table = Find-First $sheet $types::DataGrid
+    if ($null -eq $table) { throw 'no DataGrid in the picker' }
+    $grid = Get-Pattern $table ([Windows.Automation.GridPattern]::Pattern)
+    $checks['the DataGrid lists the one folder'] = Wait-Until { $grid.Current.RowCount -eq 1 } 10000
+    $row = $null
+    if (-not (Wait-Until { $script:row = Find-First $table $types::DataItem $bigName; $null -ne $script:row } 2000)) { throw "no DataItem `"$bigName`" in 2 s" }
+    $row.SetFocus()
+    if (-not (Wait-Until { $row.Current.HasKeyboardFocus } 2000)) { throw "`"$bigName`" took no focus in 2 s" }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Send-Key 0x0D
+    $firstScreen = Wait-Until { $grid.Current.RowCount -gt 1 } 10000
+    $firstMs = $sw.Elapsed.TotalMilliseconds
+    $listed = $firstScreen -and (Wait-Until { $grid.Current.RowCount -eq 10000 } 10000)
+    $allMs = $sw.Elapsed.TotalMilliseconds
+    $checks['Enter on its row lists all 10,000 (within 10 s)'] = $listed
+    if ($firstScreen) { $lines += "first screen: Enter to RowCount past the old row in UIA, $(Format-Ms $firstMs 50) (U19)" }
+    if ($listed) { $lines += "all 10,000:   Enter to RowCount 10,000 in UIA, $(Format-Ms $allMs 1000)" }
+    $lines += 'RowCount at the end: {0:N0}' -f $grid.Current.RowCount
+    $path.SetFocus()
+    $null = Wait-Until { $path.Current.HasKeyboardFocus } 2000
+    Send-Key 0x1B
+    $checks['Esc closes it'] = Wait-Until { (Find-Elements $root $types::Group 'Choose a folder').Count -eq 0 } 2000
+    $checks['focus goes back to Browse'] = Wait-Until {
+        $back = Find-First $root $types::Button $browseName
+        $null -ne $back -and $back.Current.HasKeyboardFocus
+    } 2000
+} catch {
+    $lines += "picker FAILED: $($_.Exception.Message)"
+    $checks['client'] = $false
+} finally {
+    Stop-PickerProbe
+    try { if (Test-Path $pickerTree) { [IO.Directory]::Delete($pickerTree, $true) } } catch { $lines += "cleanup of $pickerTree failed: $($_.Exception.Message)" }
+}
+foreach ($k in $checks.Keys) { $lines += '{0,-50} {1}' -f $k, (Format-Verdict $checks[$k]) }
+$ok = $checks.Count -gt 0 -and -not ($checks.Values -contains $false)
+Publish 'Composites: picker U19' $lines $ok
+if (-not $ok) { $failed++ }
+
 # Composites (TD-0009 A3.5, slice 6c) ---------------------------------------------------------------
 Add-Type -TypeDefinition @'
 using System;
@@ -2280,6 +2575,374 @@ try {
 foreach ($k in $checks.Keys) { $lines += '{0,-50} {1}' -f $k, (Format-Verdict $checks[$k]) }
 $ok = $checks.Count -gt 0 -and -not ($checks.Values -contains $false)
 Publish 'Accessibility depth: notifications' $lines $ok
+if (-not $ok) { $failed++ }
+
+# Accessibility depth: focus (TD-0009 A4.4, A4.7 U23, A4.9, slice 7c) ----------------------------
+# Focus restoration on the drawer probe. Esc closes the drawer, and focus goes back to "Review
+# changes", its opener (its scope's FocusMemo). Delete drops the focused first change, as a refresh
+# would, and focus goes to the next, "Windows Update cache" (the successor rule). Both are gates,
+# read back through UIA's FocusedElement within 2 s. U23 (advisory): the FocusChanged event to the
+# opener arrives <= 100 ms after Esc. Managed UI Automation's focus handler hears it, registered on
+# an MTA thread of its own as UI Automation advises for event handlers, and stamps each event with
+# the Stopwatch clock this script reads. The class reaches UI Automation by reflection, through the
+# types this script loaded: Add-Type can't reference its assemblies along with its default ones.
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Reflection;
+using System.Threading;
+
+public static class FocusGate {
+    public static ConcurrentQueue<string> Seen = new ConcurrentQueue<string>();
+    static Thread worker;
+    static ManualResetEventSlim stop;
+    static string error;
+    // Starts hearing FocusChanged anywhere on the desktop, through `automation` (managed UI
+    // Automation's Automation class) and its handler type; returns null once registered, else why
+    // not. Stop unregisters.
+    public static string Start(Type automation, Type handlerType) {
+        Seen = new ConcurrentQueue<string>();
+        stop = new ManualResetEventSlim(false);
+        var ready = new ManualResetEventSlim(false);
+        error = "not registered in 10 s";
+        worker = new Thread(() => {
+            try {
+                MethodInfo on = typeof(FocusGate).GetMethod("OnFocus", BindingFlags.Static | BindingFlags.NonPublic);
+                Delegate handler = Delegate.CreateDelegate(handlerType, on);
+                automation.GetMethod("AddAutomationFocusChangedEventHandler").Invoke(null, new object[] { handler });
+                error = null;
+                ready.Set();
+                stop.Wait();
+                automation.GetMethod("RemoveAutomationFocusChangedEventHandler").Invoke(null, new object[] { handler });
+            } catch (Exception e) {
+                if (error != null) { error = (e.InnerException ?? e).Message; }
+            } finally {
+                ready.Set();
+            }
+        });
+        worker.SetApartmentState(ApartmentState.MTA);
+        worker.IsBackground = true;
+        worker.Start();
+        ready.Wait(10000);
+        return error;
+    }
+    public static void Stop() {
+        if (stop != null) { stop.Set(); }
+        if (worker != null) { worker.Join(5000); worker = null; }
+    }
+    // The handler: (object, AutomationFocusChangedEventArgs) binds to (object, EventArgs).
+    static void OnFocus(object sender, EventArgs e) {
+        long t = Stopwatch.GetTimestamp();
+        string name = "";
+        try {
+            object current = sender.GetType().GetProperty("Current").GetValue(sender);
+            name = (string) current.GetType().GetProperty("Name").GetValue(current);
+        } catch (Exception) {
+        }
+        Seen.Enqueue(t + "|" + name);
+    }
+}
+'@
+
+$lines = @("Accessibility depth, focus: the drawer probe at $Size (the checks are gates, read back through UIA within 2 s; the time is advisory, U23: 100 ms)")
+$checks = [ordered]@{}
+$p = $null
+$window = $null
+try {
+    if (-not (Test-Path $drawerExe)) { throw "missing $drawerExe (docker compose run --rm t3-tools builds it)" }
+    $p = Start-Process -FilePath $drawerExe -ArgumentList @('--size', $Size) -PassThru
+    $null = $p.Handle
+    $window = Wait-DrawerWindow $p
+    $null = Focus-Opener $window
+    $why = [FocusGate]::Start([Windows.Automation.Automation], [Windows.Automation.AutomationFocusChangedEventHandler])
+    $checks['the client hears FocusChanged'] = $null -eq $why
+    if ($null -ne $why) { throw "AddAutomationFocusChangedEventHandler failed: $why" }
+    Send-Key 0x0D # Enter
+    if (-not (Wait-Until { Test-Focused $types::CheckBox 'Temporary files' } 2000)) { throw 'Enter on Review changes put no focus on the drawer''s first change in 2 s' }
+    $t0 = [Diagnostics.Stopwatch]::GetTimestamp()
+    Send-Key 0x1B # Esc
+    $checks['Esc: focus goes back to "Review changes"'] = Wait-Until { Test-Focused $types::Button 'Review changes' } 2000
+    $back = @([FocusGate]::Seen.ToArray() | ForEach-Object {
+        $f = $_ -split '\|', 2
+        [pscustomobject]@{ Ms = ([long] $f[0] - $t0) * 1000.0 / [Diagnostics.Stopwatch]::Frequency; Name = $f[1] }
+    } | Where-Object { $_.Ms -ge 0 -and $_.Name -eq 'Review changes' } | Select-Object -First 1)
+    if ($back.Count -eq 1) {
+        $lines += 'U23: FocusChanged to "Review changes" {0} after Esc' -f (Format-Ms $back[0].Ms)
+    } else {
+        $lines += 'U23: no FocusChanged to "Review changes" heard after Esc (advisory)'
+    }
+    Send-Key 0x0D # Enter
+    if (-not (Wait-Until { Test-Focused $types::CheckBox 'Temporary files' } 2000)) { throw 'the drawer opened again put no focus on its first change in 2 s' }
+    Send-Key 0x2E # Delete: the probe drops the first change still listed
+    $checks['Delete: focus goes to the next change, "Windows Update cache"'] = Wait-Until {
+        (Test-Focused $types::CheckBox 'Windows Update cache') -and (Find-Elements $window.Root $types::CheckBox 'Temporary files').Count -eq 0
+    } 2000
+} catch {
+    $lines += "focus FAILED: $($_.Exception.Message)"
+    $checks['client'] = $false
+} finally {
+    [FocusGate]::Stop()
+    if ($null -ne $p -and -not $p.HasExited) {
+        if ($null -ne $window) { [void][UiaGateWin32]::PostMessageW($window.Hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) } # WM_CLOSE
+        if (-not $p.WaitForExit(5000)) { $p.Kill(); $lines += 'the drawer probe did not close on WM_CLOSE'; $checks['closes'] = $false }
+    }
+}
+foreach ($k in $checks.Keys) { $lines += '{0,-62} {1}' -f $k, (Format-Verdict $checks[$k]) }
+$ok = $checks.Count -gt 0 -and -not ($checks.Values -contains $false)
+Publish 'Accessibility depth: focus' $lines $ok
+if (-not $ok) { $failed++ }
+
+# Accessibility depth: menus (TD-0009 A4.5, A4.4, slice 7c) ----------------------------------------
+# The adapter's PATCHES.md 12 and 13: MenuOpened and MenuClosed, ToolTipOpened and ToolTipClosed.
+# As for notifications, a COM IUIAutomation client hears them. It reads each sender in its handler
+# (a closed popup's node may be gone by then) and stamps the event with the Stopwatch clock this
+# script reads. It's declared flat below: IUIAutomation's first 31 methods (GetRootElement the 3rd,
+# AddAutomationEventHandler the 30th) and IUIAutomationElement's first 21 (ProcessId, ControlType
+# and Name the 18th, 19th and 21st). A popup is a top-level window of its own, so the client listens
+# on the desktop's subtree, on an MTA thread of its own.
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+[ComImport, Guid("146C3C17-F12E-4E22-8C27-F894B9B79C69"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IMenuGateHandler {
+    [PreserveSig] int HandleAutomationEvent(IntPtr sender, int eventId);
+}
+
+[ComImport, Guid("D22108AA-8AC5-49A5-837B-37BBB3D7591E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IMenuGateElement {
+    void M01(); void M02(); void M03(); void M04(); void M05(); void M06(); void M07(); void M08();
+    void M09(); void M10(); void M11(); void M12(); void M13(); void M14(); void M15(); void M16();
+    void M17();
+    [PreserveSig] int get_CurrentProcessId(out int pid);
+    [PreserveSig] int get_CurrentControlType(out int type);
+    void M20();
+    [PreserveSig] int get_CurrentName([MarshalAs(UnmanagedType.BStr)] out string name);
+}
+
+[ComImport, Guid("30CBE57D-D9D0-452A-AB13-7AC5AC4825EE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IMenuGateAutomation {
+    void M01(); void M02();
+    [PreserveSig] int GetRootElement(out IntPtr root);
+    void M04(); void M05(); void M06(); void M07(); void M08(); void M09(); void M10(); void M11();
+    void M12(); void M13(); void M14(); void M15(); void M16(); void M17(); void M18(); void M19();
+    void M20(); void M21(); void M22(); void M23(); void M24(); void M25(); void M26(); void M27();
+    void M28(); void M29();
+    [PreserveSig] int AddAutomationEventHandler(int eventId, IntPtr element, int scope, IntPtr cacheRequest, IMenuGateHandler handler);
+    [PreserveSig] int RemoveAutomationEventHandler(int eventId, IntPtr element, IMenuGateHandler handler);
+}
+
+[ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+public sealed class MenuGateSink : IMenuGateHandler {
+    public readonly ConcurrentQueue<string> Seen = new ConcurrentQueue<string>();
+    // Each event as "timestamp|event id|process id|control type|name"; -1, 0 and "" for what the
+    // sender couldn't say.
+    public int HandleAutomationEvent(IntPtr sender, int eventId) {
+        long at = Stopwatch.GetTimestamp();
+        int pid = -1, type = 0;
+        string name = null;
+        try {
+            var e = (IMenuGateElement) Marshal.GetObjectForIUnknown(sender);
+            int got;
+            if (e.get_CurrentProcessId(out got) == 0) { pid = got; }
+            if (e.get_CurrentControlType(out got) == 0) { type = got; }
+            string n;
+            if (e.get_CurrentName(out n) == 0) { name = n; }
+            Marshal.ReleaseComObject(e);
+        } catch (Exception) { }
+        Seen.Enqueue(string.Format("{0}|{1}|{2}|{3}|{4}", at, eventId, pid, type, name ?? ""));
+        return 0;
+    }
+}
+
+public static class MenuGate {
+    // MenuOpened, MenuClosed, ToolTipOpened, ToolTipClosed.
+    static readonly int[] Events = { 20003, 20007, 20000, 20001 };
+    public static MenuGateSink Sink;
+    static Thread worker;
+    static ManualResetEventSlim stop;
+    static int hr;
+    // Subscribes to the four events on the desktop (TreeScope_Subtree) and returns the HRESULT, 0
+    // once subscribed to all four. Stop unsubscribes.
+    public static int Start() {
+        Sink = new MenuGateSink();
+        stop = new ManualResetEventSlim(false);
+        var ready = new ManualResetEventSlim(false);
+        hr = unchecked((int) 0x80004005);
+        worker = new Thread(() => {
+            IntPtr root = IntPtr.Zero;
+            try {
+                object o = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("E22AD333-B25F-460C-83D0-0581107395C9")));
+                var uia = (IMenuGateAutomation) o;
+                hr = uia.GetRootElement(out root);
+                int added = 0;
+                while (hr == 0 && added < Events.Length) {
+                    hr = uia.AddAutomationEventHandler(Events[added], root, 7, IntPtr.Zero, Sink);
+                    if (hr == 0) { added++; }
+                }
+                ready.Set();
+                if (hr == 0) { stop.Wait(); }
+                for (int k = 0; k < added; k++) { uia.RemoveAutomationEventHandler(Events[k], root, Sink); }
+            } catch (Exception e) {
+                hr = e.HResult;
+            } finally {
+                ready.Set();
+                if (root != IntPtr.Zero) { Marshal.Release(root); }
+            }
+        });
+        worker.SetApartmentState(ApartmentState.MTA);
+        worker.IsBackground = true;
+        worker.Start();
+        if (!ready.Wait(10000)) { return unchecked((int) 0x80004005); }
+        return hr;
+    }
+    public static void Stop() {
+        if (stop != null) { stop.Set(); }
+        if (worker != null) { worker.Join(5000); worker = null; }
+    }
+}
+'@
+
+# The events heard from `$ProcessId` since the Stopwatch timestamp `$From`, in order. A sender
+# that couldn't say its process (-1) counts: a closed popup's node may be gone by then.
+function Get-Heard([int] $ProcessId, [long] $From) {
+    @([MenuGate]::Sink.Seen.ToArray() | ForEach-Object {
+        $f = $_ -split '\|', 5
+        [pscustomobject]@{ At = [long] $f[0]; Id = [int] $f[1]; Pid = [int] $f[2]; Type = [int] $f[3]; Name = $f[4] }
+    } | Where-Object { $_.At -ge $From -and ($_.Pid -eq $ProcessId -or $_.Pid -eq -1) })
+}
+# The first event `$Id` heard from `$ProcessId` since `$From` (named `$Name` if given), waiting up
+# to `$Ms`; $null if none.
+function Wait-Heard([int] $ProcessId, [long] $From, [int] $Id, [string] $Name, [int] $Ms = 2000) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $e = @(Get-Heard $ProcessId $From | Where-Object { $_.Id -eq $Id -and (-not $Name -or $_.Name -eq $Name) })
+        if ($e.Count -gt 0) { return $e[0] }
+        Start-Sleep -Milliseconds 10
+    } while ($sw.ElapsedMilliseconds -lt $Ms)
+    $null
+}
+function Get-Ms([long] $From, [long] $At) { ($At - $From) * 1000.0 / [Diagnostics.Stopwatch]::Frequency }
+$eventName = @{ 20003 = 'MenuOpened'; 20007 = 'MenuClosed'; 20000 = 'ToolTipOpened'; 20001 = 'ToolTipClosed' }
+
+# A popup's first open activates its window's adapter, whose answer to UIA's first ask is the open
+# popup: no opened event then (PATCHES.md 12). So each kind is opened once first, and the gates are
+# the close after it, the next open and its close. The keyboard's tip (A4.4) stays past autopop,
+# ten delays, until a key: Esc.
+$lines = @("Accessibility depth, menus: the shell at $Size, through a COM IUIAutomation client on the desktop (the events are gates, each heard within 2 s; their times are advisory, 100 ms)")
+$checks = [ordered]@{}
+$hwnd = [IntPtr]::Zero
+$p = Start-Process -FilePath $exe.shell -ArgumentList @('--size', $Size) -PassThru
+$null = $p.Handle
+try {
+    $shown = Wait-Until {
+        $script:hwnd = [UiaGateWin32]::FindWindowW('dismpro.window', 'DISM Pro shell probe')
+        $script:hwnd -ne [IntPtr]::Zero -and [UiaGateWin32]::IsWindowVisible($script:hwnd)
+    } 30000
+    if (-not $shown) { throw "the shell showed no window in 30 s ($(if ($p.HasExited) { "exited with code $($p.ExitCode)" } else { 'still running' }))" }
+    $root = $ae::FromHandle($hwnd)
+    $rows = @()
+    $found = Wait-Until { $script:rows = @(Get-Rows $root); $script:rows.Count -gt 4 } 10000
+    if (-not $found) { throw 'no table rows in 10 s' }
+    $row = $rows[3]
+    $checks['the window is active'] = [GlassGateWin32]::Activate($hwnd)
+    $hr = [MenuGate]::Start()
+    $checks['the client subscribes to the 4 events'] = $hr -eq 0
+    if ($hr -ne 0) { throw ('AddAutomationEventHandler failed: 0x{0:X8}' -f $hr) }
+    $shellPid = $p.Id
+    $t0 = [Diagnostics.Stopwatch]::GetTimestamp()
+
+    # A row's menu: Shift+F10 on the focused row opens it, Esc closes it.
+    $row.SetFocus()
+    $focused = Wait-Until { $row.Current.HasKeyboardFocus } 2000
+    [void][TextGateWin32]::Chord($shift, 0x79) # Shift+F10
+    $first = $focused -and (Wait-Until { $null -ne (Find-Popup $hwnd $types::MenuItem 'Uninstall') } 2000)
+    if (-not $first) { throw "Shift+F10 on '$($row.Current.Name)' showed no menu in 2 s (row focused: $focused)" }
+    $t = [Diagnostics.Stopwatch]::GetTimestamp()
+    Send-Key 0x1B # Esc
+    $e = Wait-Heard $shellPid $t 20007
+    $checks['Esc: MenuClosed'] = $null -ne $e
+    if ($e) { $lines += "MenuClosed:    $(Format-Ms (Get-Ms $t $e.At)) after Esc" }
+    [void](Wait-Until { (Get-Shown $hwnd).Count -eq 0 } 2000)
+    $again = [Diagnostics.Stopwatch]::GetTimestamp()
+    [void][TextGateWin32]::Chord($shift, 0x79)
+    $e = Wait-Heard $shellPid $again 20003
+    $checks['Shift+F10 again: MenuOpened on the Menu "Row"'] = $null -ne $e -and $e.Name -eq 'Row' -and $e.Type -eq 50009 # UIA_MenuControlTypeId
+    if ($e) { $lines += "MenuOpened:    $(Format-Ms (Get-Ms $again $e.At)) after Shift+F10" }
+    $reopened = Wait-Until { $null -ne (Find-Popup $hwnd $types::MenuItem 'Uninstall') } 2000
+    $t = [Diagnostics.Stopwatch]::GetTimestamp()
+    Send-Key 0x1B
+    $e = Wait-Heard $shellPid $t 20007
+    $checks['Esc again: MenuClosed'] = $reopened -and $null -ne $e
+    Start-Sleep -Milliseconds 200 # a second event of either would be heard by now
+    $menus = @(Get-Heard $shellPid $again | Where-Object { $_.Id -eq 20003 -or $_.Id -eq 20007 } | ForEach-Object { $_.Id })
+    $checks['that open: one MenuOpened, then one MenuClosed'] = ($menus -join ',') -eq '20003,20007'
+
+    # The tip on Review changes: the pointer resting on it, then leaving it.
+    $delay = [int] [PopupGateWin32]::GetDoubleClickTime()
+    $review = Find-First $root $types::Button 'Review changes'
+    $b = $review.Current.BoundingRectangle
+    $a = (Find-First $root $types::Text 'DISM Pro').Current.BoundingRectangle
+    $on = @([int] ($b.X + $b.Width / 2), [int] ($b.Y + $b.Height / 2))
+    $off = @([int] ($a.X + $a.Width / 2), [int] ($a.Y + $a.Height / 2))
+    [void][TextGateWin32]::MoveTo($on[0], $on[1])
+    $first = Wait-Until { $null -ne (Find-Popup $hwnd $types::ToolTip $tipText) } ($delay + 2000)
+    if (-not $first) { throw "the pointer on Review changes showed no tip in $($delay + 2000) ms" }
+    $t = [Diagnostics.Stopwatch]::GetTimestamp()
+    [void][TextGateWin32]::MoveTo($off[0], $off[1])
+    $e = Wait-Heard $shellPid $t 20001
+    $checks['the pointer leaving: ToolTipClosed'] = $null -ne $e
+    if ($e) { $lines += "ToolTipClosed: $(Format-Ms (Get-Ms $t $e.At)) after the pointer left" }
+    [void](Wait-Until { $null -eq (Find-Popup $hwnd $types::ToolTip $tipText) } 2000)
+    $t = [Diagnostics.Stopwatch]::GetTimestamp()
+    [void][TextGateWin32]::MoveTo($on[0], $on[1])
+    $e = Wait-Heard $shellPid $t 20000 '' ($delay + 2000)
+    $checks['resting on it again: ToolTipOpened, the tip''s text'] = $null -ne $e -and $e.Name -eq $tipText -and $e.Type -eq 50022 # UIA_ToolTipControlTypeId
+    if ($e) { $lines += "ToolTipOpened: $(Format-Ms (Get-Ms $t $e.At) ($delay + 100)) after the pointer came back (the delay: $delay ms; a tip just hidden shows again at once)" }
+    $t = [Diagnostics.Stopwatch]::GetTimestamp()
+    [void][TextGateWin32]::MoveTo($off[0], $off[1])
+    $checks['leaving again: ToolTipClosed'] = $null -ne (Wait-Heard $shellPid $t 20001)
+
+    # The keyboard's tip: UIA focuses Review changes (a client's focus shows no tip), then Tab and
+    # Shift+Tab bring the keyboard's focus back to it, which shows its tip at once.
+    [void][GlassGateWin32]::Activate($hwnd)
+    $review.SetFocus()
+    [void](Wait-Until { $review.Current.HasKeyboardFocus } 2000)
+    Send-Key 0x09 # Tab
+    $t = [Diagnostics.Stopwatch]::GetTimestamp()
+    [void][TextGateWin32]::Chord($shift, 0x09) # Shift+Tab
+    $e = Wait-Heard $shellPid $t 20000 $tipText
+    $byKey = $null -ne $e -and $review.Current.HasKeyboardFocus
+    $checks['Shift+Tab back to Review changes: ToolTipOpened'] = $byKey
+    if ($byKey) {
+        Start-Sleep -Milliseconds (10 * $delay + 1000)
+        $early = @(Get-Heard $shellPid $e.At | Where-Object { $_.Id -eq 20001 }).Count
+        $kept = $null -ne (Find-Popup $hwnd $types::ToolTip $tipText)
+        $checks['it stays past autopop (10 delays): no ToolTipClosed'] = $kept -and $early -eq 0
+        $t = [Diagnostics.Stopwatch]::GetTimestamp()
+        Send-Key 0x1B # Esc
+        $checks['Esc: ToolTipClosed'] = $null -ne (Wait-Heard $shellPid $t 20001)
+    }
+    foreach ($h in (Get-Heard $shellPid $t0)) {
+        $lines += '  {0,8:N1} ms: {1}, control type {2}, process {3}, "{4}"' -f (Get-Ms $t0 $h.At), $eventName[$h.Id], $h.Type, $h.Pid, $h.Name
+    }
+} catch {
+    $lines += "menus FAILED: $($_.Exception.Message)"
+    $checks['client'] = $false
+} finally {
+    [MenuGate]::Stop()
+    if (-not $p.HasExited) {
+        if ($hwnd -ne [IntPtr]::Zero) { [void][UiaGateWin32]::PostMessageW($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) } # WM_CLOSE
+        if (-not $p.WaitForExit(5000)) { $p.Kill(); $lines += 'the shell did not close on WM_CLOSE'; $checks['closes'] = $false }
+    }
+}
+foreach ($k in $checks.Keys) { $lines += '{0,-50} {1}' -f $k, (Format-Verdict $checks[$k]) }
+$ok = $checks.Count -gt 0 -and -not ($checks.Values -contains $false)
+Publish 'Accessibility depth: menus' $lines $ok
 if (-not $ok) { $failed++ }
 
 exit $failed

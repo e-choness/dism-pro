@@ -48,7 +48,16 @@
 //! - `notice` (TD-0009 A4.7, slice 7b), in a group of its own: a progress report that queues a
 //!   notice, with a client listening (`notice_event.progress_step`, A4.7's `interact::event.notice`),
 //!   and the update after a job toast's live line turns to an assertive failure
-//!   (`live_toast.failed`, A4.7's `a11y_update.live_toast`).
+//!   (`live_toast.failed`, A4.7's `a11y_update.live_toast`; 6c's real toast since slice 7c).
+//! - Slice 7c (TD-0009 A4.7 U21): Enter on the drawer's Cancel, focus going back to "Review
+//!   changes" by the memo its scope took (`interact::event.drawer_close`); a summary card's
+//!   category cleaned while its Review has focus, which goes to the next card's
+//!   (`event.remove_focused`); and the drawer's close with a client listening
+//!   (`a11y::a11y_update.focus_restore`).
+//! - `composite_picker` (TD-0009 A3.7's U19, slice 6e), in a group of its own: the picker page of
+//!   `fixtures/picker.rs`, warmed by its session, the picker open on a folder of 10,000
+//!   subfolders; the wake that brings the first batch, taken into the model and its first screen
+//!   of rows built, laid out and painted (`picker_listing.first_screen`).
 //!
 //! C1: `docker compose run --rm bench-gate`.
 
@@ -56,6 +65,8 @@
 
 #[path = "fixtures/drawer.rs"]
 mod drawer_page;
+#[path = "fixtures/picker.rs"]
+mod picker_page;
 
 #[path = "fixtures/composites.rs"]
 mod composites;
@@ -70,7 +81,10 @@ use dpro_ui::{
     Canvas, ColumnId, FakeText, Input, KeyCode, Mods, Motion, Point, Size, TableEvent, Theme, Ui,
     accesskit::TreeUpdate, tokens,
 };
-use dpro_ui::{Cx, Element, Key, Live};
+use dpro_ui::{
+    Cx, Key,
+    composite::{Toast, ToastTone},
+};
 use fling_table::Fling;
 use gungraun::{
     Callgrind, LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main,
@@ -230,6 +244,17 @@ fn header_with(step: Step) -> (Run, Step) {
     (warm().0.header_focused(1), step)
 }
 
+/// Warm, the drawer opened from "Review changes" by the keyboard and its Cancel focused, then
+/// `step` (TD-0009 A4.7, slice 7c).
+fn drawer_return_with(step: Step) -> (Run, Step) {
+    (warm().0.drawer_from_keyboard(), step)
+}
+
+/// Warm, on a summary page with card 3's Review focused, then `step` (slice 7c).
+fn card_with(step: Step) -> (Run, Step) {
+    (warm().0.card_focused(3), step)
+}
+
 fn warm_painted_150() -> (Run, Vec<Step>) {
     warmed(Run::painted(Shell::new(), 1.5, Theme::DARK))
 }
@@ -299,6 +324,8 @@ fn session((mut run, steps): (Run, Vec<Step>)) -> (Run, Vec<Step>) {
 #[bench::column_fit(args = (Step::Update(Msg::Table(TableEvent::Fit(Some(ColumnId(1)))))), setup = warm_with)]
 #[bench::column_menu(args = (Step::Input(Input::ContextMenu(None))), setup = header_with)]
 #[bench::formats_change(args = (Step::Decimal(",")), setup = warm_with)]
+#[bench::drawer_close(args = (key(KeyCode::Enter, true, Mods::default())), setup = drawer_return_with)]
+#[bench::remove_focused(args = (Step::Update(Msg::Cleaned(3))), setup = card_with)]
 fn event((mut run, step): (Run, Step)) -> Run {
     run.step(black_box(step));
     run
@@ -520,6 +547,16 @@ fn accessible_scroll() -> Box<Run> {
     Box::new(run)
 }
 
+/// [`warm_accessible`], the drawer opened from "Review changes" by the keyboard and its Cancel
+/// focused; then Enter on Cancel with its update left to take: the drawer goes, and focus goes back
+/// to "Review changes" (TD-0009 A4.4, A4.7; slice 7c).
+fn accessible_restore() -> Box<Run> {
+    let mut run = warm_accessible().drawer_from_keyboard();
+    run.take_a11y = false;
+    run.step(key(KeyCode::Enter, true, Mods::default()));
+    Box::new(run)
+}
+
 /// The fling's 100k-row table, for its first tree.
 fn table_tree() -> Box<Fling> {
     Box::new(Fling::new(1.0))
@@ -576,6 +613,7 @@ fn a11y_tree(mut tree: Tree) -> (TreeUpdate, Tree) {
 #[bench::progress(args = (Some(Step::Update(Msg::Drawer)), Step::Update(Msg::Progress(41))), setup = accessible_after)]
 #[bench::scroll(setup = accessible_scroll)]
 #[bench::column_hide(args = (None, Step::Update(Msg::Table(TableEvent::Show(ColumnId(2), false)))), setup = accessible_after)]
+#[bench::focus_restore(setup = accessible_restore)]
 fn a11y_update(mut run: Box<Run>) -> (Option<TreeUpdate>, Box<Run>) {
     (run.a11y_update(), run)
 }
@@ -878,34 +916,40 @@ fn notice_event((mut run, step): (Box<Run>, Step)) -> Box<Run> {
     run
 }
 
-/// The job toast's own window's `Ui`, as A3's toast lays it out (slice 6c builds the real one):
-/// a group named by its region, the job's line (a live region), its bar and Dismiss.
+/// The job toast's own window's `Ui`: slice 6c's [`Cx::toast`], the job running at 41 % or
+/// failed. Slice 7c repointed it from 7b's stand-in (A4's 7b/7d integration note 4).
 fn toast_view(cx: &mut Cx<'_, u8>, failed: bool) {
-    let (line, live) = if failed {
-        (
-            "Apply 20 changes failed. 3 of 20 changes were applied.",
-            Live::Assertive,
-        )
-    } else {
-        ("Apply 20 changes: 41 %", Live::Polite)
-    };
-    cx.add_with(
-        Element::stack(Key::name("toast")).name("Job status"),
-        |cx| {
-            cx.add(Element::text(Key::name("line"), line).live(live));
-            if !failed {
-                cx.add(Element::progress(Key::name("bar"), 0.41));
-            }
-            cx.add(Element::button(Key::name("dismiss"), "Dismiss", 1));
+    cx.toast(
+        Key::index(0),
+        &Toast {
+            tone: if failed {
+                ToastTone::Failed
+            } else {
+                ToastTone::Running
+            },
+            region: "Job status",
+            title: "Apply 20 changes",
+            line: if failed {
+                "Failed. 3 of 20 changes were applied."
+            } else {
+                "41 %"
+            },
+            progress: (!failed).then_some(0.41),
+            actions: [failed.then_some(("View", 2)), None],
+            dismiss: ("Dismiss", 1),
         },
     );
 }
 
 /// A running job's toast, a client listening, then the job fails: the line's text changes and
-/// turns assertive, and the bar goes. Its update is A4.7's `a11y_update.live_toast` (U21:
-/// ≤ 5,000 Ir).
+/// turns assertive, the glyph turns to the failure's, the bar goes and View comes. Its update is
+/// A4.7's `a11y_update.live_toast` (U21: ≤ 5,000 Ir).
 fn toast_failed() -> Box<Ui<u8>> {
-    let mut ui = Ui::new(Size { w: 360.0, h: 96.0 }, 1.0, Motion::STANDARD);
+    let size = Size {
+        w: tokens::toast::WIDTH,
+        h: 160.0,
+    };
+    let mut ui = Ui::new(size, 1.0, Motion::STANDARD);
     ui.build(|cx| toast_view(cx, false));
     ui.layout(&mut FakeText);
     drop(ui.a11y_tree());
@@ -924,9 +968,42 @@ library_benchmark_group!(name = notice, benchmarks = [notice_event, live_toast])
 
 // ---- end notice --------------------------------------------------------------------------------
 
+// ---- composite_picker (TD-0009 A3.7 U19; slice 6e) ---------------------------------------------
+
+// Slice 6e: the in-app path picker (TD-0009 A3.5 (12), A3.7's U19). `fixtures/picker.rs`'s page,
+// warmed by its session, in a group of its own, as the drawer's is. A3.7's U19 is
+// `composite::picker_listing.first_screen`.
+
+/// The picker page after its session, painted, then the picker opened on a folder of 10,000
+/// subfolders whose first batch hasn't come; and the wake that brings it.
+fn picker_waiting() -> (Box<picker_page::Run>, picker_page::Step) {
+    let mut run = picker_page::Run::painted(picker_page::Model::new(), Theme::LIGHT).warmed();
+    run.step(picker_page::Step::Update(picker_page::Msg::Open));
+    run.settle();
+    (
+        Box::new(run),
+        picker_page::Step::Update(picker_page::Msg::Listed),
+    )
+}
+
+// U19: the first batch (512 of the 10,000 entries) taken into the model, and the first screen of
+// rows built, laid out and painted. The listing itself runs off the UI thread, and isn't counted.
+#[library_benchmark]
+#[bench::first_screen(setup = picker_waiting)]
+fn picker_listing(
+    (mut run, step): (Box<picker_page::Run>, picker_page::Step),
+) -> Box<picker_page::Run> {
+    run.step(black_box(step));
+    run
+}
+
+library_benchmark_group!(name = composite_picker, benchmarks = [picker_listing]);
+
+// ---- end composite_picker ----------------------------------------------------------------------
+
 main!(
     // Instruction counts only: the cache simulation would slow every run for metrics nothing gates.
     config = LibraryBenchmarkConfig::default().tool(Callgrind::with_args(["--cache-sim=no"]));
     library_benchmark_groups = interact, paint, popup, table, a11y, composite, grouped,
-        composite_drawer, notice
+        composite_drawer, notice, composite_picker
 );
