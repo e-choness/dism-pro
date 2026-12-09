@@ -2,6 +2,12 @@
 //! until discovery answers, then names the target; Overview is the Main landmark with the target's
 //! facts. Strings come from `ShellText`, never from the view.
 
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test helpers: a node that isn't there fails the test"
+)]
+
 use std::path::PathBuf;
 
 use dpro_app::{
