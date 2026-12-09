@@ -10,6 +10,14 @@
 //! freed chunks (`malloc_consolidate`): 21.9 M of the 25.4 M instructions first counted for
 //! `apply`, whose setup had dropped the 100k rows.
 //!
+//! A refresh (TD-0009 A2.5, written before the code) is the new data's key map, built off the UI
+//! thread, then installed on it: the checks, the current row and the Shift anchor carried over by
+//! key, the view kept in its order.
+//!
+//! `announce` (TD-0009 A4.7 U20, slice 7b): one coalesced progress event through the announcer,
+//! spoken (`crossing`), within its step (`suppressed`), and with all eight slots taken
+//! (`eight_jobs`).
+//!
 //! C1: `docker compose run --rm bench-gate` fails when a count is more than 5 % over
 //! `benches/baseline.json`; `bench-gate -- --update` rewrites that file from the run.
 
@@ -24,9 +32,14 @@ use std::hint::black_box;
 
 use apps::{Apps, NAME, ROWS, SEARCHED, SIZE};
 use dpro_app::{
+    announce::{Announcement, Announcer},
     palette::{PaletteEntry, Score, rank},
-    table::{ColumnId, FilterIndex, Order, Query, SortKeys, TableModel},
+    table::{
+        Cell, ColumnId, FilterIndex, Order, Pick, Query, RowKey, RowMap, RowSource, SortKeys,
+        TableModel,
+    },
 };
+use dpro_core::{id::JobId, progress::Progress, units::UnixMillis};
 use gungraun::{
     Callgrind, LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main,
 };
@@ -186,14 +199,152 @@ fn apply(r: Results) -> (TableModel, (Apps, SortKeys, FilterIndex)) {
     (model, fixture)
 }
 
+/// The U11 table refreshed (TD-0009 A2.5): the same 100k programs, 500 gone from the top, 500 new
+/// at the end, so every other row moves 500 places. Row `r` has key `r + 500`.
+struct Refreshed(u32);
+
+impl RowSource for Refreshed {
+    fn len(&self) -> u32 {
+        self.0
+    }
+    fn key(&self, row: u32) -> RowKey {
+        RowKey(u64::from(row) + 500)
+    }
+    fn cell(&self, _row: u32, _col: ColumnId) -> Cell<'_> {
+        Cell::Empty
+    }
+}
+
+/// The model of [`Apps`] with every tenth row checked and row 50,000 current, sorted by name,
+/// and the refreshed data's key map, built off the UI thread.
+struct Refresh {
+    model: TableModel,
+    map: RowMap,
+    fixture: (Apps, Refreshed),
+}
+
+fn refresh() -> Refresh {
+    let apps = Apps::new(ROWS);
+    let mut model = TableModel::with_keys(RowMap::build(&apps));
+    let s = model.begin_sort();
+    model.finish_sort(
+        s,
+        (NAME, Order::Ascending),
+        SortKeys::build(&apps, NAME).order(Order::Ascending),
+    );
+    for at in (0..ROWS).step_by(10) {
+        model.pick(at, Pick::Toggle);
+    }
+    model.set_current(ROWS / 2);
+    let new = Refreshed(ROWS);
+    Refresh {
+        model,
+        map: RowMap::build(&new),
+        fixture: (apps, new),
+    }
+}
+
+fn refreshed() -> Refreshed {
+    Refreshed(ROWS)
+}
+
+// Off the UI thread: the new data's keys, as a map from key to row.
+#[library_benchmark]
+#[bench::keys_100k(setup = refreshed)]
+fn refresh_map(new: Refreshed) -> (RowMap, Refreshed) {
+    (RowMap::build(black_box(&new)), new)
+}
+
+// On the UI thread: the checks, the current row and the anchor carried over by key, and the view
+// kept in its order with the new rows after it.
+#[library_benchmark]
+#[bench::checks_10k(setup = refresh)]
+fn refresh_apply(r: Refresh) -> (TableModel, (Apps, Refreshed)) {
+    let Refresh {
+        mut model,
+        map,
+        fixture,
+    } = r;
+    let g = model.begin_refresh();
+    model.finish_refresh(g, black_box(map));
+    (model, fixture)
+}
+
+// ---- announce (TD-0009 A4.7 U20, slice 7b) ---------------------------------------------------
+
+/// The announcer, a job, its progress event and the event's time, as the UI thread gets one
+/// coalesced progress message (A4.5): what U20's ≤ 10,000 Ir per event is measured on.
+type ProgressEvent = (Announcer, JobId, Progress, u64);
+
+fn job(n: u64) -> JobId {
+    JobId::from_parts(UnixMillis(1_800_000_000_000), u128::from(n))
+}
+
+/// `jobs` jobs started at 0 ms and each spoken at 30 % a second apart from 3 s, then the last
+/// one's `permille` at `now_ms`.
+fn event_after(jobs: u64, permille: u64, now_ms: u64) -> ProgressEvent {
+    let mut a = Announcer::new();
+    for n in 0..jobs {
+        a.started(job(n), 0);
+    }
+    let thirty = Progress {
+        done: 300,
+        total: 1000,
+    };
+    for n in 0..jobs {
+        let _ = black_box(a.progress(job(n), thirty, 3_000 + 1_000 * n));
+    }
+    let p = Progress {
+        done: permille,
+        total: 1000,
+    };
+    (a, job(jobs - 1), p, now_ms)
+}
+
+/// One job's progress crosses from 30 to 41 %, 6 s after its last notice: it's spoken.
+fn crossing() -> ProgressEvent {
+    event_after(1, 410, 9_000)
+}
+
+/// One job's progress moves within its step (30 to 38 %): nothing is said.
+fn suppressed() -> ProgressEvent {
+    event_after(1, 380, 9_000)
+}
+
+/// Eight jobs, every slot taken: the last one crosses a step and is spoken.
+fn eight_jobs() -> ProgressEvent {
+    event_after(8, 410, 20_000)
+}
+
+#[library_benchmark]
+#[bench::crossing(setup = crossing)]
+#[bench::suppressed(setup = suppressed)]
+#[bench::eight_jobs(setup = eight_jobs)]
+fn progress_event((mut a, job, p, now): ProgressEvent) -> (Announcer, Option<Announcement>) {
+    let said = a.progress(black_box(job), black_box(p), black_box(now));
+    (a, said)
+}
+
+library_benchmark_group!(name = announce, benchmarks = progress_event);
+
+// ---- end announce ------------------------------------------------------------------------------
+
 library_benchmark_group!(name = palette_1000, benchmarks = keystroke);
 library_benchmark_group!(
     name = table_100k,
-    benchmarks = [sort_first, sort_again, filter_index, filter_rows, apply]
+    benchmarks = [
+        sort_first,
+        sort_again,
+        filter_index,
+        filter_rows,
+        apply,
+        refresh_map,
+        refresh_apply
+    ]
 );
 
 main!(
     // Instruction counts only: the cache simulation would slow every run for metrics nothing gates.
     config = LibraryBenchmarkConfig::default().tool(Callgrind::with_args(["--cache-sim=no"]));
-    library_benchmark_groups = palette_1000, table_100k
+    library_benchmark_groups = palette_1000, table_100k, announce
 );
