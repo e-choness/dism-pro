@@ -168,6 +168,12 @@ raw-API baseline, measured in this job, so it holds on whatever machine the runn
       Close, the page and the top border and corners; UI Automation sees exactly one Minimize,
       Maximize and Close; Invoke Maximize fills the work area exactly and shows Restore, Invoke
       Restore restores, Invoke Close closes. Snap layouts aren't checked (A5.3).
+  Shell (TD-0009 A5.9, slice 5e): dismpro.exe as a user meets it. Gates: F6 moves UIA's focus at
+      each press and comes back round to the first region; Ctrl+K focuses the palette field, and
+      "activity" then Enter selects the rail's Activity; the switcher lists the online target
+      first; Activity lists "Enable Windows features" when a journal is on C: (T3's smoke); a window
+      closed maximized writes the state file and opens maximized again. Running-job checks wait
+      for 3.3 (A5.10 item 4).
 
 dismpro.exe runs as `app` in U4, U6 and U7 next to dpro-ui's `shell` example. The widget sections
 (U12 and on) stay on the `shell` example until the product has their content (TD-0009 A5.5).
@@ -3119,5 +3125,98 @@ foreach ($k in $checks.Keys) { $lines += '{0,-50} {1}' -f $k, (Format-Verdict $c
 $ok = $checks.Count -gt 0 -and -not ($checks.Values -contains $false)
 Publish 'Custom frame' $lines $ok
 if (-not $ok) { $failed++ }
+
+# Shell (TD-0009 A5.9, roadmap 3.2 slice 5e) --------------------------------------------------------
+# dismpro.exe as a user meets it: F6 moves UIA's focused element through the title bar, the rail
+# and the page and comes back round; Ctrl+K, "activity" and Enter select the rail's Activity; the
+# target switcher lists the online target first; Activity lists the TelnetClient job when T3's
+# smoke left a journal on this runner; and a window closed maximized saves the state file and
+# opens maximized again (the restart has no --size, which would win over the saved placement).
+$lines = @("dismpro.exe's shell at $Size (gates)")
+$checks = [ordered]@{}
+$stateFile = Join-Path $env:ProgramData 'DismPro\ui\state.v1'
+$journals = @(Get-ChildItem (Join-Path $env:ProgramData 'DismPro\journal') -Filter '*.dpj' -ErrorAction SilentlyContinue)
+$p = $null
+$hwnd = [IntPtr]::Zero
+function Start-Shell([string[]] $ArgList) {
+    $script:p = Start-Process -FilePath $exe.app -ArgumentList $ArgList -PassThru
+    $null = $script:p.Handle
+    $shown = Wait-Until { $script:p.Refresh(); $script:hwnd = $script:p.MainWindowHandle; $script:hwnd -ne [IntPtr]::Zero -and [UiaGateWin32]::IsWindowVisible($script:hwnd) } 30000
+    if (-not $shown) { throw "dismpro.exe showed no window in 30 s" }
+    $root = $ae::FromHandle($script:hwnd)
+    $null = Wait-Until { $null -ne (Find-First $root $types::Button 'Close') } 10000
+    [void][TextGateWin32]::SetForegroundWindow($script:hwnd)
+    $root
+}
+try {
+    $root = Start-Shell @('--size', $Size)
+    # F6, four times: three regions and back to the first.
+    $seen = @()
+    foreach ($i in 1..4) {
+        Send-Key 0x75
+        Start-Sleep -Milliseconds 200
+        $f = $ae::FocusedElement
+        $seen += "$($f.Current.ControlType.ProgrammaticName -replace 'ControlType\.', '') '$($f.Current.Name)'"
+    }
+    $lines += "F6: $($seen -join ' -> ')"
+    $checks['F6 moves the focus at each press'] = ($seen[0] -ne $seen[1]) -and ($seen[1] -ne $seen[2])
+    $checks['F6 comes back round to the first region'] = $seen[3] -eq $seen[0]
+    # The palette: Ctrl+K, a query, Enter.
+    [void][TextGateWin32]::Chord([uint16[]] @(0x11), 0x4B)
+    $checks['Ctrl+K focuses the palette field'] = Wait-Until { Test-Focused $types::Edit 'Search commands' } 2000
+    [void][TextGateWin32]::Type('activity')
+    Start-Sleep -Milliseconds 150
+    Send-Key 0x0D
+    $activity = $null
+    $picked = Wait-Until { $script:activity = Find-First $root $types::ListItem 'Activity'; $null -ne $script:activity -and (Test-Selected $script:activity) } 2000
+    $checks['Ctrl+K, "activity", Enter selects the rail''s Activity'] = $picked
+    # The switcher: the pill opens a menu whose first item is the online target.
+    $pill = Find-Elements $root $types::Button $null | Where-Object { $_.Current.Name -like 'This PC*' } | Select-Object -First 1
+    if ($pill) {
+        (Get-Pattern $pill ([Windows.Automation.InvokePattern]::Pattern)).Invoke()
+        $menu = $null
+        $null = Wait-Until { $script:menu = Get-Shown $hwnd | Select-Object -First 1; $null -ne $script:menu } 2000
+        $items = if ($menu) { @(Find-Elements ($ae::FromHandle($menu)) $types::MenuItem $null) } else { @() }
+        $lines += "switcher: $(@($items | ForEach-Object { $_.Current.Name }) -join ' | ')"
+        $checks['the switcher lists the online target first'] = $items.Count -gt 0 -and $items[0].Current.Name -like 'This PC*'
+        Send-Key 0x1B
+        $null = Wait-Until { @(Get-Shown $hwnd).Count -eq 0 } 2000
+    } else {
+        $checks['the pill names the online target'] = $false
+    }
+    # History: the job T3's smoke ran, when it left a journal here.
+    if ($journals.Count -gt 0) {
+        $listed = Wait-Until { $null -ne (Find-First $root $types::DataItem 'Enable Windows features') } 5000
+        $lines += "journals on C:: $($journals.Count)"
+        $checks['Activity lists the job T3''s smoke ran'] = $listed
+    } else {
+        $lines += 'no journal on C: (T3''s smoke enables nothing here): History not checked'
+    }
+    # Placement: maximized, closed, reopened maximized.
+    $max = Find-First $root $types::Button 'Maximize'
+    (Get-Pattern $max ([Windows.Automation.InvokePattern]::Pattern)).Invoke()
+    $checks['Invoke Maximize maximizes'] = Wait-Until { [FrameGate]::IsZoomed($hwnd) } 3000
+    $close = Find-First $root $types::Button 'Close'
+    (Get-Pattern $close ([Windows.Automation.InvokePattern]::Pattern)).Invoke()
+    $checks['Invoke Close closes'] = $p.WaitForExit(5000)
+    $checks['the state file is written'] = Test-Path $stateFile
+    $root = Start-Shell @()
+    $checks['it opens maximized again'] = Wait-Until { [FrameGate]::IsZoomed($hwnd) } 3000
+} catch {
+    $lines += "shell FAILED: $($_.Exception.Message)"
+    $checks['ran'] = $false
+} finally {
+    if ($p -and -not $p.HasExited) {
+        if ($hwnd -ne [IntPtr]::Zero) { [void][UiaGateWin32]::PostMessageW($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) } # WM_CLOSE
+        if (-not $p.WaitForExit(5000)) { $p.Kill() }
+    }
+    # The next run starts from no saved placement.
+    Remove-Item $stateFile -ErrorAction SilentlyContinue
+}
+foreach ($k in $checks.Keys) { $lines += '{0,-50} {1}' -f $k, (Format-Verdict $checks[$k]) }
+$ok = $checks.Count -gt 0 -and -not ($checks.Values -contains $false)
+Publish 'Shell' $lines $ok
+if (-not $ok) { $failed++ }
+
 
 exit $failed
