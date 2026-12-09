@@ -753,14 +753,16 @@ fn activity_lists_the_active_targets_history() {
         "the history table"
     );
     // Cells aren't nodes: a client reads them from the accessibility tree.
-    let tree = ui.a11y_tree();
-    let texts: Vec<String> = tree
-        .nodes
-        .iter()
-        .flat_map(|(_, n)| [n.label(), n.description()])
-        .flatten()
-        .map(str::to_owned)
-        .collect();
+    let texts = a11y_texts(&mut ui);
+    let activity = [shell::TITLE_BAR, shell::BAR_ACTIVITY];
+    let dot = [activity[0], activity[1], Key::name("dot")];
+    assert!(ui.find(&dot).is_some(), "an interrupted job dots Activity");
+    t.activity_button = "Activity, interrupted jobs: 1".into();
+    let mut named = built(&app, &t);
+    assert_eq!(
+        a11y_label(&mut named, &activity).as_deref(),
+        Some("Activity, interrupted jobs: 1")
+    );
     for want in ["Partially applied", "Completed", "today · 2"] {
         assert!(texts.iter().any(|s| s == want), "{want:?} in {texts:?}");
     }
@@ -773,4 +775,25 @@ fn activity_lists_the_active_targets_history() {
         shown(&ui, &[page[0], page[1], Key::name("history-line")]),
         "This target's journal can't be read."
     );
+}
+
+/// Every name and description a client sees.
+fn a11y_texts(ui: &mut Ui<Msg>) -> Vec<String> {
+    let tree = ui.a11y_tree();
+    tree.nodes
+        .iter()
+        .flat_map(|(_, n)| [n.label(), n.description()])
+        .flatten()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The name a client sees on the node at `path`.
+fn a11y_label(ui: &mut Ui<Msg>, path: &[Key]) -> Option<String> {
+    let id = ui.find(path)?;
+    let tree = ui.a11y_tree();
+    tree.nodes
+        .iter()
+        .find(|(ak, _)| ui.a11y_node(*ak) == Some(id))
+        .and_then(|(_, n)| n.label().map(str::to_owned))
 }

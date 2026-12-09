@@ -192,6 +192,15 @@ impl Shell {
         if self.activity_rev != Some(self.app.history.rev) {
             self.activity_rev = Some(self.app.history.rev);
             history_lines(m, &self.app.history, &mut self.text.activity.rows);
+            let interrupted = self.app.history.interrupted();
+            self.text.activity_button = if interrupted == 0 {
+                String::new()
+            } else {
+                m.get(
+                    "shell-activity-button-interrupted",
+                    &[("count", &interrupted)],
+                )
+            };
         }
         let t = &mut self.text;
         t.title = m.text("shell-title");

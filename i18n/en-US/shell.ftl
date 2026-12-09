@@ -45,6 +45,8 @@ shell-rail-hide = Hide page names
 
 shell-activity-empty = Changes DISM Pro makes will show here.
 shell-activity-intro = Everything DISM Pro changes is recorded before it happens.
+# The Activity button's name while jobs that were interrupted wait to be resolved. $count (Number)
+shell-activity-button-interrupted = Activity, interrupted jobs: { $count }
 shell-history-title = History
 shell-history-col-job = Job
 shell-history-col-state = State

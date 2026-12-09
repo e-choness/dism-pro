@@ -160,6 +160,9 @@ pub struct ShellText {
     /// Activity's empty page, `shell-activity-empty`.
     pub activity_empty: String,
     pub activity: ActivityText,
+    /// The Activity button's name while interrupted jobs wait: `shell-activity-button-interrupted`;
+    /// empty otherwise (its name is the page's).
+    pub activity_button: String,
     /// Settings › Appearance's heading, `shell-settings-appearance`.
     pub appearance: String,
     /// `shell-settings-theme`.
@@ -480,13 +483,7 @@ fn title_bar(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
             }));
             let [_, activity, settings] = &text.nav;
             search_box(text, width, cx);
-            icon_button(
-                BAR_ACTIVITY,
-                Icon::History,
-                activity,
-                Msg::Navigate(Route::Activity),
-                cx,
-            );
+            activity_button(app, activity, &text.activity_button, cx);
             icon_button(
                 BAR_SETTINGS,
                 Icon::Settings,
@@ -541,6 +538,63 @@ fn search_box(text: &ShellText, width: f32, cx: &mut Cx<'_, Msg>) {
                     .look(secondary),
             );
             cx.add(Element::text(Key::name("keys"), &text.search_keys).look(secondary));
+        },
+    );
+}
+
+/// Activity, with a warn dot while an interrupted job waits for Resolve (a running job's accent dot
+/// joins with A6, which starts jobs).
+fn activity_button(app: &App, name: &str, interrupted_name: &str, cx: &mut Cx<'_, Msg>) {
+    let interrupted = app.history.target.is_some()
+        && app.history.target == app.targets.active
+        && app.history.interrupted() > 0;
+    if !interrupted {
+        icon_button(
+            BAR_ACTIVITY,
+            Icon::History,
+            name,
+            Msg::Navigate(Route::Activity),
+            cx,
+        );
+        return;
+    }
+    // The count of interrupted jobs is in its name while the dot shows.
+    let name = if interrupted_name.is_empty() {
+        name
+    } else {
+        interrupted_name
+    };
+    cx.add_with(
+        Element::button(BAR_ACTIVITY, "", Msg::Navigate(Route::Activity))
+            .name(name)
+            .tooltip(name)
+            .style(Style {
+                align: Align::Start,
+                justify: Justify::Center,
+                min: Size {
+                    w: shell::TITLE_ICON_BUTTON,
+                    h: shell::TITLE_ICON_BUTTON,
+                },
+                padding: Insets::xy(0.0, tokens::SPACE[2]),
+                ..row(0.0)
+            })
+            .look(Look::SUBTLE),
+        |cx| {
+            cx.add(Element::glyph(Key::name("glyph"), Icon::History));
+            // Beside the glyph's top right: the layout has no overlay.
+            cx.add(
+                Element::stack(Key::name("dot"))
+                    .style(Style {
+                        width: Dim::Fixed(shell::BADGE_DOT),
+                        height: Dim::Fixed(shell::BADGE_DOT),
+                        ..Style::default()
+                    })
+                    .look(Look {
+                        fill: Some(Tone::Warn),
+                        radius: Radius::Pill,
+                        ..Look::PLAIN
+                    }),
+            );
         },
     );
 }
