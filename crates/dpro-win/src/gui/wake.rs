@@ -30,11 +30,17 @@ pub struct Waker(pub(super) Arc<Wakes>);
 
 impl Waker {
     /// Has the window send `Event::Wake` soon, on its thread, unless a wake is on its way
-    /// already. Never waits; after the window is destroyed, does nothing.
-    pub fn wake(&self) {
+    /// already. Never waits. Returns whether a wake is on its way: `false` when the post failed
+    /// (a full message queue, no window yet, or a destroyed one), so the caller may try again
+    /// later (TD-0009 A5.5: the bridge retries every 50 ms while events wait).
+    #[allow(
+        clippy::must_use_candidate,
+        reason = "most callers have nothing to retry: a failed wake needs no handling"
+    )]
+    pub fn wake(&self) -> bool {
         let wakes = &self.0;
         if wakes.woken.swap(true, Ordering::SeqCst) {
-            return;
+            return true;
         }
         let hwnd = wakes.hwnd.load(Ordering::Acquire);
         let posted = hwnd != 0 && {
@@ -47,6 +53,7 @@ impl Waker {
             // No wake is on its way, so the next one must try again.
             wakes.woken.store(false, Ordering::SeqCst);
         }
+        posted
     }
 }
 

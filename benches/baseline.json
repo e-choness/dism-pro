@@ -4,6 +4,7 @@
     "crates/dpro-app/benches/ir.rs announce::progress_event.crossing": 281,
     "crates/dpro-app/benches/ir.rs announce::progress_event.eight_jobs": 342,
     "crates/dpro-app/benches/ir.rs announce::progress_event.suppressed": 267,
+    "crates/dpro-app/benches/ir.rs shell::engine_drain.progress_10k": 1890,
     "crates/dpro-app/benches/ir.rs palette_1000::keystroke.empty": 203467,
     "crates/dpro-app/benches/ir.rs palette_1000::keystroke.initials": 1443161,
     "crates/dpro-app/benches/ir.rs palette_1000::keystroke.keyword": 2100645,

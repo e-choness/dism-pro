@@ -223,6 +223,15 @@ pub trait Model {
         _f: impl FnMut(&file_dialog::Pick<'_>, fn(file_dialog::Picked) -> Self::Msg),
     ) {
     }
+
+    // Roadmap 3.2 (TD-0009 A5.5).
+
+    /// The user asked to close the window (Close, Alt+F4, the taskbar). `true` closes it now;
+    /// `false` keeps it open, and the model shows why (A5: the close-while-running dialog). By
+    /// default, it closes.
+    fn close_requested(&mut self) -> bool {
+        true
+    }
 }
 
 /// The user's formats (TD-0009 A2.5): Windows' days, moments and decimal separator, with the
@@ -682,10 +691,12 @@ impl<P: Model> Host<P> {
                 }
                 true
             }
-            Event::Close => {
+            // The model may keep the window open, to ask first (TD-0009 A5.5: a running job).
+            Event::Close if self.model.close_requested() => {
                 cx.close();
                 return None;
             }
+            Event::Close => true,
         };
         Some(used)
     }

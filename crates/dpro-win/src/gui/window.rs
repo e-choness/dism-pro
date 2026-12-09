@@ -3013,9 +3013,13 @@ mod tests {
         };
         // Three wakes before the thread looks: one message.
         let other = waker.clone();
-        std::thread::spawn(move || (0..3).for_each(|_| other.wake()))
-            .join()
-            .expect("the waking thread");
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                other.wake();
+            }
+        })
+        .join()
+        .expect("the waking thread");
         pump_until(|| heard() > 0);
         std::thread::sleep(Duration::from_millis(30));
         pump_until(|| true);
