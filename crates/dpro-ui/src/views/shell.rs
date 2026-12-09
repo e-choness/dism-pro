@@ -11,7 +11,7 @@ use std::path::Path;
 use dpro_app::{
     app::{App, FrameCmd, Msg, PaletteMsg, PrefsMsg, Route, TargetMsg},
     command,
-    engine::TargetKey,
+    engine::{JobState, TargetKey},
     picker::Listing,
     prefs::{Glass, ThemePref},
     sheet::PickerMsg,
@@ -22,7 +22,7 @@ use crate::{
     Align, Axis, Cells, Column, ColumnId, Cx, Dim, Element, Icon, Insert, Insets, Justify, Key,
     Landmark, Live, Look, Radius, Row, RowKey, RowLines, Size, Status, Style, Table, TableEvent,
     TextEdit, TextStyle, Tone, Track, Tri,
-    composite::{ErrorPanel, ErrorTone, PaletteRow, PaletteView, PathPicker},
+    composite::{BadgeTone, ErrorPanel, ErrorTone, PaletteRow, PaletteView, PathPicker},
     tokens::{self, shell},
 };
 
@@ -66,6 +66,8 @@ pub const THEME: Key = Key::name("theme");
 pub const GLASS: Key = Key::name("glass");
 /// The command palette, in its popup.
 pub const PALETTE: Key = Key::name("palette");
+/// Activity's history, a table.
+pub const HISTORY: Key = Key::name("history");
 /// Choose a folder…'s in-app picker, a sheet in place of the rail and the page.
 pub const PICKER: Key = Key::name("picker");
 /// The picker's columns: Name, and Date modified (which a narrow window may hide).
@@ -157,6 +159,7 @@ pub struct ShellText {
     pub nav: [String; 3],
     /// Activity's empty page, `shell-activity-empty`.
     pub activity_empty: String,
+    pub activity: ActivityText,
     /// Settings › Appearance's heading, `shell-settings-appearance`.
     pub appearance: String,
     /// `shell-settings-theme`.
@@ -169,6 +172,20 @@ pub struct ShellText {
     pub title_bar_region: String,
     pub palette: PaletteText,
     pub picker: PickerText,
+}
+
+/// Activity's strings, and each history row's, formatted when the history came.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ActivityText {
+    pub intro: String,
+    /// `shell-history-title`.
+    pub history: String,
+    pub empty: String,
+    pub unreadable: String,
+    /// Job and State.
+    pub columns: [String; 2],
+    /// Per row: the op's title, `shell-history-meta`, and the state's word.
+    pub rows: Vec<[String; 3]>,
 }
 
 /// The in-app picker's strings (`ui-picker-*`, the drawer's Close and Cancel).
@@ -791,23 +808,136 @@ fn page(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
             }
             match app.route {
                 Route::Overview => overview(text, cx),
-                Route::Activity => {
-                    cx.add(
-                        Element::text(Key::name("empty"), &text.activity_empty)
-                            .text_style(TextStyle {
-                                wrap: true,
-                                ..BODY_TEXT
-                            })
-                            .look(Look {
-                                ink: Tone::TextSecondary,
-                                ..Look::PLAIN
-                            }),
-                    );
-                }
+                Route::Activity => activity(app, &text.activity, cx),
                 Route::Settings => appearance(app, text, cx),
             }
         },
     );
+}
+
+/// Activity: the intro, then the active target's history, newest first: each job's title over its
+/// time and changes, and its state as a badge. Undo and Resolve join with A6's drawer (A5.10
+/// item 3).
+fn activity(app: &App, text: &ActivityText, cx: &mut Cx<'_, Msg>) {
+    let secondary = Look {
+        ink: Tone::TextSecondary,
+        ..Look::PLAIN
+    };
+    let wrapped = TextStyle {
+        wrap: true,
+        ..BODY_TEXT
+    };
+    cx.add(
+        Element::text(Key::name("intro"), &text.intro)
+            .text_style(wrapped)
+            .look(secondary),
+    );
+    cx.add(
+        Element::text(Key::name("history-title"), &text.history)
+            .text_style(SECTION)
+            .heading(2),
+    );
+    let history = &app.history;
+    if history.target.is_none() || history.target != app.targets.active {
+        // The journal is being read: nothing to show yet.
+        return;
+    }
+    let (line, look) = if history.unreadable {
+        (
+            &text.unreadable,
+            Look {
+                ink: Tone::Warn,
+                ..Look::PLAIN
+            },
+        )
+    } else if history.rows.is_empty() {
+        (&text.empty, secondary)
+    } else {
+        history_table(app, text, cx);
+        return;
+    };
+    cx.add(
+        Element::text(Key::name("history-line"), line)
+            .text_style(wrapped)
+            .look(look),
+    );
+}
+
+fn history_current(event: TableEvent) -> Msg {
+    match event {
+        TableEvent::Current(row) | TableEvent::Activate(row) => Msg::HistoryCurrent(row),
+        // Not sortable, no columns to hide or fit, nothing to check.
+        _ => Msg::Ignored,
+    }
+}
+
+fn history_table(app: &App, text: &ActivityText, cx: &mut Cx<'_, Msg>) {
+    let history = &app.history;
+    let columns = [
+        Column {
+            id: ColumnId(0),
+            header: &text.columns[0],
+            width: Track::Share(1.0),
+            min: tokens::picker::NAME_MIN,
+            align: Align::Start,
+            mono: false,
+            sort: None,
+            hideable: false,
+        },
+        Column {
+            id: ColumnId(1),
+            header: &text.columns[1],
+            width: Track::Fixed(tokens::picker::MODIFIED_W),
+            min: tokens::picker::MODIFIED_MIN,
+            align: Align::Start,
+            mono: false,
+            sort: None,
+            hideable: false,
+        },
+    ];
+    let table = Table {
+        rows: u32::try_from(history.rows.len()).unwrap_or(u32::MAX),
+        lines: RowLines::Two,
+        groups: &[],
+        columns: &columns,
+        widths: &[],
+        hidden: &[],
+        sorted: None,
+        sort_status: ["", ""],
+        checks: None,
+        current: history.current,
+        status: None,
+        context: false,
+        on: history_current,
+    };
+    let grid = Element::table(HISTORY)
+        .style(Style {
+            grow: 1.0,
+            ..column(0.0)
+        })
+        .name(&text.history);
+    cx.table(grid, &table, |at, cells: &mut Cells<'_>| {
+        let i = at as usize;
+        if let (Some(row), Some([title, meta, state])) = (history.rows.get(i), text.rows.get(i)) {
+            cells.two(title, meta);
+            let tone = match row.state {
+                _ if row.undone_by.is_some() => BadgeTone::Neutral,
+                JobState::Completed | JobState::Cancelled => BadgeTone::Neutral,
+                JobState::Aborted | JobState::Interrupted => BadgeTone::Caution,
+            };
+            cells.badge(state, tone);
+        }
+        // Keyed by the job's time, so a row keeps its key as newer jobs come in above it.
+        let key = history
+            .rows
+            .get(i)
+            .map_or(u64::from(at), |r| r.job.time().0);
+        Row {
+            key: RowKey(key),
+            check: None,
+            locked: "",
+        }
+    });
 }
 
 /// Overview: the active target's facts.

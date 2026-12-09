@@ -9,7 +9,7 @@
 use crate::{
     Rev,
     command::{self, CommandId, EntryRef},
-    engine::{EngineCommand, EngineEvent, TargetKey},
+    engine::{EngineCommand, EngineEvent, HistoryRow, JobState, TargetKey},
     palette::PaletteVm,
     picker::ListRequest,
     prefs::{Glass, ThemePref, UiState},
@@ -83,6 +83,10 @@ pub enum Msg {
     Picker(PickerMsg),
     /// `[≡]` below the rail's breakpoint: the collapsed rail shows in full, or collapses again.
     RailOpen,
+    /// Activity's history table: this row is current.
+    HistoryCurrent(u32),
+    /// An event the app has no use for (a table's sort or column events where those are off).
+    Ignored,
 }
 
 /// The palette's messages.
@@ -156,6 +160,33 @@ pub enum Effect {
     List(ListRequest),
 }
 
+/// Activity's history: a target's journal, as the bridge last read it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct History {
+    /// Whose rows these are: the active target's once its journal is read.
+    pub target: Option<TargetKey>,
+    /// Newest first.
+    pub rows: Vec<HistoryRow>,
+    /// The journal folder couldn't be read.
+    pub unreadable: bool,
+    /// The table's current row.
+    pub current: Option<u32>,
+    /// Bumped when the rows change, so the binary formats them again.
+    pub rev: Rev,
+}
+
+impl History {
+    /// The interrupted jobs among the rows, which Resolve will handle: the Activity button's
+    /// warn dot.
+    #[must_use]
+    pub fn interrupted(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|r| r.state == JobState::Interrupted)
+            .count()
+    }
+}
+
 /// The shell's state.
 #[derive(Debug)]
 #[allow(
@@ -180,6 +211,7 @@ pub struct App {
     pub palette: PaletteVm,
     /// Choose a folder…'s in-app picker, where there's no system dialog.
     pub sheet: PickerSheet,
+    pub history: History,
     pub rev: Rev,
 }
 
@@ -199,6 +231,7 @@ impl App {
             rail_open: false,
             palette: PaletteVm::default(),
             sheet: PickerSheet::default(),
+            history: History::default(),
             rev: Rev::default(),
         }
     }
@@ -248,6 +281,13 @@ impl App {
             Msg::Prefs(msg) => self.prefs(msg, fx),
             Msg::Command(id) => self.run(id, fx),
             Msg::Palette(msg) => self.palette(msg, fx),
+            Msg::Ignored => {}
+            Msg::HistoryCurrent(row) => {
+                if (row as usize) < self.history.rows.len() {
+                    self.history.current = Some(row);
+                    self.rev.bump();
+                }
+            }
             Msg::RailOpen => {
                 self.rail_open = !self.rail_open;
                 self.rev.bump();
@@ -413,7 +453,18 @@ impl App {
                 self.targets.not_windows = Some(spec);
                 self.targets.rev.bump();
             }
-            // Jobs arrive in slice 5d.
+            EngineEvent::History { target, rows } => {
+                // A late answer for a target no longer active is dropped.
+                if self.targets.active == Some(target) {
+                    self.history.target = Some(target);
+                    self.history.unreadable = rows.is_none();
+                    self.history.rows = rows.unwrap_or_default();
+                    self.history.rev.bump();
+                    let len = self.history.rows.len();
+                    self.history.current = self.history.current.filter(|&c| (c as usize) < len);
+                }
+            }
+            // Jobs start from A6's drawer (3.3); 5d draws what the bridge reports.
             EngineEvent::Progress { .. } => {}
             EngineEvent::Stopped => self.stopped = true,
         }

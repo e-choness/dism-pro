@@ -18,6 +18,7 @@ use dpro_core::{
     id::{JobId, TargetId},
     plan::OsBuild,
     target::Target,
+    units::UnixMillis,
 };
 
 /// A target as the bridge numbers it: stable for the process, never reused.
@@ -51,10 +52,39 @@ pub enum EngineCommand {
     Discover,
     /// An offline install the user picked ("Choose a folder…").
     AddFolder(String),
-    /// The target the user switched to: the bridge reads its facts and keeps its actor.
+    /// The target the user switched to: the bridge reads its facts and journal, and keeps its
+    /// actor.
     Activate(TargetKey),
     /// The window closed: join the actors and end the thread.
     Shutdown,
+}
+
+/// The most jobs Activity's history lists, newest first (A5.5).
+pub const HISTORY_PAGE: usize = 200;
+
+/// How a journaled job ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobState {
+    Completed,
+    Cancelled,
+    /// Stopped by an error.
+    Aborted,
+    /// No commit record: the process or the machine stopped mid-job. Resolve probes it.
+    Interrupted,
+}
+
+/// One job in a target's journal, for Activity's history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryRow {
+    pub job: JobId,
+    /// The plan's op (`features.enable`): its title is `op-features-enable`.
+    pub op: Box<str>,
+    pub created: UnixMillis,
+    /// How many changes it applied.
+    pub applied: u32,
+    pub state: JobState,
+    /// The undo job that undid it, if one did.
+    pub undone_by: Option<JobId>,
 }
 
 /// What the bridge tells the UI.
@@ -72,6 +102,12 @@ pub enum EngineEvent {
     TargetGone(TargetKey),
     /// `--target` or a picked folder isn't a Windows installation DISM Pro can open.
     NotWindows(Box<str>),
+    /// A target's journal, newest first, at most [`HISTORY_PAGE`]; `None` when its journal folder
+    /// can't be read (it's admin-only).
+    History {
+        target: TargetKey,
+        rows: Option<Vec<HistoryRow>>,
+    },
     /// A job's progress, latest only (the outbox's slots, never queued).
     Progress { job: JobId, done: u32, total: u32 },
     /// The bridge caught a panic: commands are refused from now on.

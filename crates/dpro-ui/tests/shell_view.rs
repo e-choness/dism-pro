@@ -676,3 +676,101 @@ fn narrow_widths_collapse_the_rail_hide_the_title_and_shrink_the_search_box() {
         "its tooltip"
     );
 }
+
+/// TD-0009 A5.5 (slice 5d): Activity lists the active target's journal, newest first, each job's
+/// title over its meta with its state as a badge; a late answer for another target is dropped;
+/// an unreadable journal says so.
+#[test]
+fn activity_lists_the_active_targets_history() {
+    use dpro_app::engine::{HistoryRow, JobState};
+    use dpro_core::{id::JobId, units::UnixMillis};
+    let mut app = App::new(UiState::default(), false);
+    let mut fx = Vec::new();
+    app.update(
+        Msg::Engine(EngineEvent::Targets {
+            rows: vec![TargetRow {
+                key: TargetKey(0),
+                target: Target::Online {
+                    windows_dir: PathBuf::from("C:\\Windows"),
+                },
+                facts: None,
+                readable: true,
+            }],
+            requested: None,
+        }),
+        &mut fx,
+    );
+    app.update(Msg::Navigate(Route::Activity), &mut fx);
+    let row = |n: u64, state| HistoryRow {
+        job: JobId::from_parts(UnixMillis(n), 0),
+        op: "features.enable".into(),
+        created: UnixMillis(n),
+        applied: 2,
+        state,
+        undone_by: None,
+    };
+    let history = |target, rows| Msg::Engine(EngineEvent::History { target, rows });
+    app.update(
+        history(TargetKey(9), Some(vec![row(1, JobState::Completed)])),
+        &mut fx,
+    );
+    assert_eq!(
+        app.history.target, None,
+        "another target's answer is dropped"
+    );
+    app.update(
+        history(
+            TargetKey(0),
+            Some(vec![
+                row(2, JobState::Interrupted),
+                row(1, JobState::Completed),
+            ]),
+        ),
+        &mut fx,
+    );
+    assert_eq!(app.history.interrupted(), 1);
+    let mut t = text("This PC");
+    t.activity.history = "History".into();
+    t.activity.rows = vec![
+        [
+            "Enable Windows features".into(),
+            "today · 2".into(),
+            "Partially applied".into(),
+        ],
+        [
+            "Enable Windows features".into(),
+            "earlier · 2".into(),
+            "Completed".into(),
+        ],
+    ];
+    let mut ui = built(&app, &t);
+    // The rows build once a layout has sized the table's viewport.
+    ui.build(|cx| view(&app, &t, cx));
+    ui.layout(&mut FakeText);
+    let page = [shell::BODY, shell::PAGE];
+    assert!(
+        ui.find(&[page[0], page[1], shell::HISTORY]).is_some(),
+        "the history table"
+    );
+    // Cells aren't nodes: a client reads them from the accessibility tree.
+    let tree = ui.a11y_tree();
+    let texts: Vec<String> = tree
+        .nodes
+        .iter()
+        .flat_map(|(_, n)| [n.label(), n.description()])
+        .flatten()
+        .map(str::to_owned)
+        .collect();
+    for want in ["Partially applied", "Completed", "today · 2"] {
+        assert!(texts.iter().any(|s| s == want), "{want:?} in {texts:?}");
+    }
+
+    app.update(history(TargetKey(0), None), &mut fx);
+    t.activity.unreadable = "This target's journal can't be read.".into();
+    let ui = built(&app, &t);
+    assert!(ui.find(&[page[0], page[1], shell::HISTORY]).is_none());
+    assert_eq!(
+        shown(&ui, &[page[0], page[1], Key::name("history-line")]),
+        "This target's journal can't be read."
+    );
+}
