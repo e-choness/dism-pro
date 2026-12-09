@@ -3064,7 +3064,7 @@ try {
         'page (1)'           = @([int]($w / 2), [int](300 * $s), 1)
         'top border (12)'    = @([int]($w / 2), 1, 12)
         'top left (13)'      = @(1, 1, 13)
-        'top right (14)'     = @($w - 2, 1, 14)
+        'top right (14)'     = @(($w - 2), 1, 14)
     }
     $got = @()
     foreach ($k in $want.Keys) {
