@@ -12,10 +12,10 @@ use dpro_app::{
     Rev,
     app::{App, Effect, FrameCmd, Msg, PaletteMsg, Route, TargetMsg},
     command::{self, Accel, AccelKey, EntryRef},
-    engine::{EngineEvent, TargetRow},
+    engine::{EngineEvent, TargetKey, TargetRow},
     palette::{PaletteEntry, PaletteVm},
     prefs::{Glass, Placement, ThemePref},
-    targets::PillState,
+    targets::{PillState, TargetsVm},
 };
 use dpro_cli_fmt::messages::Messages;
 use dpro_core::target::Target;
@@ -207,13 +207,7 @@ impl Shell {
         t.refresh = m.text("shell-target-refresh");
         t.choose_folder = m.text("shell-target-choose-folder");
         self.pick_title = m.text("ui-picker-folder-title");
-        t.switcher.clear();
-        for row in &targets.rows {
-            let kind = m.text(kind_id(row, targets.winpe));
-            let path = folder(&row.target);
-            let args: [(&str, &dyn Display); 2] = [("kind", &kind), ("path", &path)];
-            t.switcher.push((row.key, m.get("shell-target-row", &args)));
-        }
+        switcher_lines(m, targets, &mut t.switcher);
         t.pill_detail.clear();
         t.facts.clear();
         match (targets.state, active) {
@@ -276,6 +270,34 @@ fn palette_text(m: &Messages, p: &PaletteVm, pt: &mut PaletteText) {
     } else {
         String::new()
     };
+}
+
+/// The switcher's line for each target: its kind, edition, version and folder once its facts
+/// came (`shell-target-item`), else its kind and folder (`shell-target-row`).
+fn switcher_lines(m: &Messages, targets: &TargetsVm, out: &mut Vec<(TargetKey, String)>) {
+    out.clear();
+    for row in &targets.rows {
+        let kind = m.text(kind_id(row, targets.winpe));
+        let path = folder(&row.target);
+        let line = match &row.facts {
+            Some(facts) if !facts.edition.is_empty() => {
+                let version = version(facts.build);
+                let args: [(&str, &dyn Display); 4] = [
+                    ("kind", &kind),
+                    ("edition", &facts.edition),
+                    ("version", &version),
+                    ("path", &path),
+                ];
+                m.get("shell-target-item", &args)
+            }
+            // Until its facts come (or without an edition): the kind and the folder.
+            _ => {
+                let args: [(&str, &dyn Display); 2] = [("kind", &kind), ("path", &path)];
+                m.get("shell-target-row", &args)
+            }
+        };
+        out.push((row.key, line));
+    }
 }
 
 /// A page's name.

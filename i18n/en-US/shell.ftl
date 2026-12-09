@@ -23,6 +23,7 @@ shell-target-arg-invalid = “{ $spec }” isn't a Windows installation DISM Pro
 
 ## The target switcher, under the pill.
 
+shell-target-item = { $kind } · { $edition } { $version } · { $path }
 shell-target-row = { $kind } · { $path }
 shell-target-refresh = Refresh list
 shell-target-choose-folder = Choose a folder…
