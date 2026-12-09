@@ -259,8 +259,8 @@ impl<M> Ui<M> {
 
     /// F6 (`forward`) or Shift+F6 (TD-0009 A5.4): focus moves to the next landmark in tree order
     /// (the title bar's region, the rail, the page, the drawer) with something to focus, to the
-    /// node it last had there, else its first stop, and the ring shows. Past the last landmark it
-    /// wraps to the first if `wrap`; if not, it stays and returns `Some(false)`, so the host can
+    /// node it last had there, else its first stop, and the ring shows. Past the last landmark, or from
+    /// outside every landmark, it wraps to the first if `wrap`; if not, it stays and returns `Some(false)`, so the host can
     /// hand the keyboard to a toast first. `None` without a landmark to go to.
     pub fn cycle_region(&mut self, forward: bool, wrap: bool) -> Option<bool> {
         let mut regions = Vec::new();
@@ -276,7 +276,9 @@ impl<M> Ui<M> {
         let to = match (at, forward) {
             (Some(i), true) if i < last => i + 1,
             (Some(i), false) if i > 0 => i - 1,
-            (Some(_), _) if !wrap => return Some(false),
+            // Past the end, or outside every landmark (a page without regions), with a toast up:
+            // the toast first.
+            _ if !wrap => return Some(false),
             // From outside every landmark, or wrapping round.
             (_, true) => 0,
             (_, false) => last,

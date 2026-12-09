@@ -425,6 +425,12 @@ fn f6_moves_through_the_regions_and_each_remembers_its_focus() {
             Key::index(0),
         ],
     );
+    assert_eq!(
+        ui.cycle_region(true, false),
+        Some(false),
+        "from outside every region, a toast comes first"
+    );
+    assert_eq!(ui.focus(), None);
     assert_eq!(ui.cycle_region(true, true), Some(true));
     assert_eq!(ui.focus(), Some(toggle), "the title bar's first stop");
     let mut out = Vec::new();
@@ -572,6 +578,45 @@ fn built_at(app: &App, text: &ShellText, w: f32) -> Ui<Msg> {
     ui.build(|cx| view(app, text, cx));
     ui.layout(&mut FakeText);
     ui
+}
+
+/// TD-0009 A5.5: a long pill detail (a server's edition, as on G1's runner) trims with an ellipsis
+/// before the drag area or the buttons give way: Close still ends at the window's edge, the drag
+/// area keeps `DRAG_MIN`, and the pill keeps at least `PILL_MIN`.
+#[test]
+fn a_long_pill_detail_trims_and_keeps_the_buttons_in_the_window() {
+    let app = App::new(UiState::default(), false);
+    let mut t = text("This PC");
+    t.pill_detail =
+        "Windows Server 2025 Datacenter Evaluation 10.0.26100.4652 · C:\\ · amd64 · en-US".into();
+    t.search = "Search commands and pages".into();
+    for w in [1000.0, 1280.0, 800.0, 640.0] {
+        let ui = built_at(&app, &t, w);
+        let rect = |path: &[Key]| {
+            ui.find(path)
+                .and_then(|id| ui.info(id))
+                .map(|i| i.rect)
+                .expect("laid out")
+        };
+        let close = rect(&[
+            shell::TITLE_BAR,
+            shell::CAPTION_BUTTONS,
+            shell::CAPTION_CLOSE,
+        ]);
+        assert!(
+            (close.x + close.w - w).abs() < 0.5,
+            "at {w}: Close ends at the edge ({close:?})"
+        );
+        let drag = rect(&[shell::TITLE_BAR, Key::name("drag")]);
+        assert!(drag.w >= shell_tokens::DRAG_MIN - 0.5, "at {w}: {drag:?}");
+        let pill = rect(&[shell::TITLE_BAR, shell::PILL]);
+        assert!(pill.w >= shell_tokens::PILL_MIN - 0.5, "at {w}: {pill:?}");
+        let detail = rect(&[shell::TITLE_BAR, shell::PILL, Key::name("detail")]);
+        assert!(
+            detail.x + detail.w <= pill.x + pill.w + 0.5,
+            "at {w}: the detail stays in the pill"
+        );
+    }
 }
 
 /// TD-0009 A5.5's narrow widths: below 1000 epx the rail collapses ([≡] shows it in full until

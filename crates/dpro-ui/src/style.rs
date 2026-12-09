@@ -41,6 +41,17 @@ pub enum Dim {
     Auto,
     /// Logical pixels.
     Fixed(f32),
+    /// From the content, but a row's child that doesn't grow gives width up, down to its `min.w`,
+    /// when the row's children overflow it: by how far each is over its minimum (CSS's
+    /// `flex-shrink`, opt-in; TD-0009 A5.5). Text trims with an ellipsis. Elsewhere it is `Auto`.
+    Shrink,
+}
+
+impl Dim {
+    /// Whether the size comes from the content: `Auto` or `Shrink`.
+    pub(crate) fn is_content(self) -> bool {
+        !matches!(self, Self::Fixed(_))
+    }
 }
 
 /// How a node and its children are laid out.

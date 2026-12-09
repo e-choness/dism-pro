@@ -567,6 +567,13 @@ fn pill(app: &App, text: &ShellText, minimal: bool, cx: &mut Cx<'_, Msg>) {
             .tooltip(if minimal { &text.pill_detail } else { "" })
             .style(Style {
                 padding: Insets::xy(space[3], space[1]),
+                // A long detail (a server's edition) gives way before the drag area and the
+                // buttons do: it trims with an ellipsis.
+                width: Dim::Shrink,
+                min: Size {
+                    w: shell::PILL_MIN,
+                    h: 0.0,
+                },
                 ..row(space[1])
             })
             .look(Look {
@@ -577,14 +584,23 @@ fn pill(app: &App, text: &ShellText, minimal: bool, cx: &mut Cx<'_, Msg>) {
             cx.add(
                 Element::text(Key::name("kind"), &text.pill)
                     .text_style(STRONG)
+                    .style(Style {
+                        width: Dim::Shrink,
+                        ..Style::default()
+                    })
                     .look(Look { ink, ..Look::PLAIN }),
             );
             if !minimal && !text.pill_detail.is_empty() {
                 cx.add(
-                    Element::text(Key::name("detail"), &text.pill_detail).look(Look {
-                        ink: Tone::TextSecondary,
-                        ..Look::PLAIN
-                    }),
+                    Element::text(Key::name("detail"), &text.pill_detail)
+                        .style(Style {
+                            width: Dim::Shrink,
+                            ..Style::default()
+                        })
+                        .look(Look {
+                            ink: Tone::TextSecondary,
+                            ..Look::PLAIN
+                        }),
                 );
             }
             cx.add(

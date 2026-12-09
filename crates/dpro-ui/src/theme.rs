@@ -995,6 +995,9 @@ pub mod tokens {
         pub const TITLE_ICON_BUTTON: f32 = 40.0;
         /// The least drag area the bar keeps at any width.
         pub const DRAG_MIN: f32 = 40.0;
+        /// The least the target pill shrinks to: its detail trims first, then its kind; ▾ stays. At
+        /// 800 epx, just above `BREAK_COMPACT`, the bar's fixed parts leave it about this much.
+        pub const PILL_MIN: f32 = 96.0;
         /// The search box, and below [`BREAK_RAIL`].
         pub const SEARCH_W: f32 = 320.0;
         pub const SEARCH_W_NARROW: f32 = 200.0;
