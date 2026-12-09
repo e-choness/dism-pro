@@ -797,3 +797,55 @@ fn a11y_label(ui: &mut Ui<Msg>, path: &[Key]) -> Option<String> {
         .find(|(ak, _)| ui.a11y_node(*ak) == Some(id))
         .and_then(|(_, n)| n.label().map(str::to_owned))
 }
+
+/// TD-0009 A5.5 (slice 5d): the first history with an interrupted job raises a warning toast,
+/// once a session; View opens Activity and takes the toast away.
+#[test]
+fn an_interrupted_job_raises_one_toast_whose_view_opens_activity() {
+    use dpro_app::engine::{HistoryRow, JobState};
+    use dpro_core::{id::JobId, units::UnixMillis};
+    let mut app = App::new(UiState::default(), false);
+    let mut fx = Vec::new();
+    app.update(
+        Msg::Engine(EngineEvent::Targets {
+            rows: vec![TargetRow {
+                key: TargetKey(0),
+                target: Target::Online {
+                    windows_dir: PathBuf::from("C:\\Windows"),
+                },
+                facts: None,
+                readable: true,
+            }],
+            requested: None,
+        }),
+        &mut fx,
+    );
+    let job = JobId::from_parts(UnixMillis(5), 0);
+    let interrupted = || {
+        Msg::Engine(EngineEvent::History {
+            target: TargetKey(0),
+            rows: Some(vec![HistoryRow {
+                job,
+                op: "features.enable".into(),
+                created: UnixMillis(5),
+                applied: 1,
+                state: JobState::Interrupted,
+                undone_by: None,
+            }]),
+        })
+    };
+    app.update(interrupted(), &mut fx);
+    assert_eq!(app.toast, Some(job));
+    let mut t = text("This PC");
+    t.toast.title = "Enable Windows features".into();
+    t.toast.view = "View".into();
+    let mut ui = Ui::new(Size { w: 360.0, h: 120.0 }, 1.0, Motion::STANDARD);
+    ui.build(|cx| shell::toast(&app, &t, cx));
+    ui.layout(&mut FakeText);
+    assert!(a11y_texts(&mut ui).iter().any(|s| s == "View"));
+
+    app.update(Msg::ToastView, &mut fx);
+    assert_eq!((app.toast, app.route), (None, Route::Activity));
+    app.update(interrupted(), &mut fx);
+    assert_eq!(app.toast, None, "once a session");
+}

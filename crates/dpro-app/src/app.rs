@@ -6,6 +6,8 @@
 //! the switcher; 5c the preferences' messages, the commands (`command`) and the palette. Activity
 //! and the drawer join in 5d and 3.3.
 
+use dpro_core::id::JobId;
+
 use crate::{
     Rev,
     command::{self, CommandId, EntryRef},
@@ -87,6 +89,10 @@ pub enum Msg {
     HistoryCurrent(u32),
     /// An event the app has no use for (a table's sort or column events where those are off).
     Ignored,
+    /// The toast's View: Activity opens, and the toast goes.
+    ToastView,
+    /// The toast's Dismiss, Esc in it, or its hide.
+    ToastDismiss,
 }
 
 /// The palette's messages.
@@ -212,6 +218,10 @@ pub struct App {
     /// Choose a folder…'s in-app picker, where there's no system dialog.
     pub sheet: PickerSheet,
     pub history: History,
+    /// The interrupted job the toast tells of, until it's dismissed (`shell-interrupted-toast`).
+    pub toast: Option<JobId>,
+    /// The toast told of an interrupted job this session: it says so once.
+    toasted: bool,
     pub rev: Rev,
 }
 
@@ -232,6 +242,8 @@ impl App {
             palette: PaletteVm::default(),
             sheet: PickerSheet::default(),
             history: History::default(),
+            toast: None,
+            toasted: false,
             rev: Rev::default(),
         }
     }
@@ -282,6 +294,11 @@ impl App {
             Msg::Command(id) => self.run(id, fx),
             Msg::Palette(msg) => self.palette(msg, fx),
             Msg::Ignored => {}
+            Msg::ToastView => {
+                self.toast = None;
+                self.update(Msg::Navigate(Route::Activity), fx);
+            }
+            Msg::ToastDismiss => self.toast = None,
             Msg::HistoryCurrent(row) => {
                 if (row as usize) < self.history.rows.len() {
                     self.history.current = Some(row);
@@ -460,6 +477,16 @@ impl App {
                     self.history.unreadable = rows.is_none();
                     self.history.rows = rows.unwrap_or_default();
                     self.history.rev.bump();
+                    if !self.toasted
+                        && let Some(r) = self
+                            .history
+                            .rows
+                            .iter()
+                            .find(|r| r.state == JobState::Interrupted)
+                    {
+                        self.toasted = true;
+                        self.toast = Some(r.job);
+                    }
                     let len = self.history.rows.len();
                     self.history.current = self.history.current.filter(|&c| (c as usize) < len);
                 }

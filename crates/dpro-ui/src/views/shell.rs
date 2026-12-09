@@ -22,7 +22,9 @@ use crate::{
     Align, Axis, Cells, Column, ColumnId, Cx, Dim, Element, Icon, Insert, Insets, Justify, Key,
     Landmark, Live, Look, Radius, Row, RowKey, RowLines, Size, Status, Style, Table, TableEvent,
     TextEdit, TextStyle, Tone, Track, Tri,
-    composite::{BadgeTone, ErrorPanel, ErrorTone, PaletteRow, PaletteView, PathPicker},
+    composite::{
+        BadgeTone, ErrorPanel, ErrorTone, PaletteRow, PaletteView, PathPicker, Toast, ToastTone,
+    },
     tokens::{self, shell},
 };
 
@@ -163,6 +165,7 @@ pub struct ShellText {
     /// The Activity button's name while interrupted jobs wait: `shell-activity-button-interrupted`;
     /// empty otherwise (its name is the page's).
     pub activity_button: String,
+    pub toast: ToastText,
     /// Settings › Appearance's heading, `shell-settings-appearance`.
     pub appearance: String,
     /// `shell-settings-theme`.
@@ -189,6 +192,39 @@ pub struct ActivityText {
     pub columns: [String; 2],
     /// Per row: the op's title, `shell-history-meta`, and the state's word.
     pub rows: Vec<[String; 3]>,
+}
+
+/// The interrupted job's toast: formatted while it shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToastText {
+    /// `ui-toast-region`.
+    pub region: String,
+    /// The job's title (its op's).
+    pub title: String,
+    /// `shell-interrupted-toast`.
+    pub line: String,
+    pub view: String,
+    pub dismiss: String,
+}
+
+/// The interrupted job's toast (TD-0009 A5.5): View opens Activity; Resolve joins with A6.
+pub fn toast(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
+    let Some(job) = app.toast else {
+        return;
+    };
+    let t = &text.toast;
+    cx.toast(
+        Key::index(job.time().0),
+        &Toast {
+            tone: ToastTone::Warning,
+            region: &t.region,
+            title: &t.title,
+            line: &t.line,
+            progress: None,
+            actions: [Some((&t.view, Msg::ToastView)), None],
+            dismiss: (&t.dismiss, Msg::ToastDismiss),
+        },
+    );
 }
 
 /// The in-app picker's strings (`ui-picker-*`, the drawer's Close and Cancel).

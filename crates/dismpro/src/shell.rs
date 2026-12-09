@@ -26,7 +26,7 @@ use dpro_ui::{
     materials::GlassPref,
     platform::{Model, Waker},
     views::shell::{
-        self as shell_view, ActivityText, PaletteText, Part, PickerText, ShellText, view,
+        self as shell_view, ActivityText, PaletteText, Part, PickerText, ShellText, ToastText, view,
     },
 };
 use dpro_win::gui::{
@@ -192,6 +192,7 @@ impl Shell {
         if self.activity_rev != Some(self.app.history.rev) {
             self.activity_rev = Some(self.app.history.rev);
             history_lines(m, &self.app.history, &mut self.text.activity.rows);
+            toast_text(m, &self.app, &mut self.text.toast);
             let interrupted = self.app.history.interrupted();
             self.text.activity_button = if interrupted == 0 {
                 String::new()
@@ -426,6 +427,21 @@ fn fixed_text(m: &Messages, t: &mut ShellText) {
         .unwrap_or_default();
 }
 
+/// The interrupted job's toast, if it shows: its op's title and `shell-interrupted-toast`.
+fn toast_text(m: &Messages, app: &App, t: &mut ToastText) {
+    let Some(row) = app
+        .toast
+        .and_then(|job| app.history.rows.iter().find(|r| r.job == job))
+    else {
+        return;
+    };
+    t.region = m.text("ui-toast-region");
+    t.title = m.text(&format!("op-{}", row.op.replace('.', "-")));
+    t.line = m.get("shell-interrupted-toast", &[("job", &t.title)]);
+    t.view = m.text("ui-toast-view");
+    t.dismiss = m.text("ui-toast-dismiss");
+}
+
 /// Activity's own strings.
 fn activity_text(m: &Messages, a: &mut ActivityText) {
     a.intro = m.text("shell-activity-intro");
@@ -629,6 +645,15 @@ impl Model for Shell {
             self.app.prefs.placement = Some(placement);
             state::save(&self.app.prefs).ok();
         }
+    }
+
+    /// The interrupted job's toast, until it's dismissed.
+    fn toast(&self) -> bool {
+        self.app.toast.is_some()
+    }
+
+    fn toast_view(&self, cx: &mut Cx<'_, Msg>) {
+        shell_view::toast(&self.app, &self.text, cx);
     }
 
     /// Settings › Appearance's theme.
