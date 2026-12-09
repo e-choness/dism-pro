@@ -110,6 +110,7 @@ mod win {
             min_size: MIN_SIZE,
             // `platform::run` decides.
             compose: Compose::Never,
+            custom_frame: true,
         };
         let model = Shell::new(App::new(prefs, winpe), bridge, strings);
         match platform::run(&options, Host::new(model, Box::new(text), glass)) {

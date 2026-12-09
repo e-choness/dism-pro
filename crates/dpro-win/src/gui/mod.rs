@@ -243,6 +243,9 @@ pub enum Event {
     /// main window moving, resizing, minimizing or changing DPI, or its presenter lost. The
     /// handler hides it ([`WindowCx::hide_popup`]).
     Dismiss,
+    /// A volume arrived or left (`WM_DEVICECHANGE` for `DBT_DEVTYP_VOLUME`, which Windows sends
+    /// every top-level window): a disk plugged in, a VHD attached, media inserted (TD-0009 A5.5).
+    Volumes,
 }
 
 /// The canvas for one paint: the window's pixels, premultiplied BGRA (`0xAARRGGBB`), row after row
@@ -289,6 +292,14 @@ pub trait Handler {
     /// every pointer move.
     fn cursor(&self) -> Cursor {
         Cursor::Arrow
+    }
+
+    /// What `p`, in the client area, is in a [custom frame](WindowOptions::custom_frame)'s title
+    /// bar: asked on every `WM_NCHITTEST` there, so it must be cheap. Not asked while the handler
+    /// handles an event (a nested message); the point is the client's then.
+    fn hit_test(&self, p: PointPx) -> NcHit {
+        let _ = p;
+        NcHit::Client
     }
 
     /// The whole accessibility tree of `surface`, for a UI Automation client's first request
@@ -338,6 +349,33 @@ pub trait Handler {
     }
 }
 
+/// What a point of a custom-frame window's client area is (TD-0009 A5.5): the handler's answer
+/// to `WM_NCHITTEST` there. Windows drags, double-clicks and snaps on [`Caption`](Self::Caption),
+/// and shows snap layouts over [`Maximize`](Self::Maximize).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NcHit {
+    /// The page's own: it gets pointer events.
+    #[default]
+    Client,
+    /// The title bar's drag area.
+    Caption,
+    Minimize,
+    /// Maximize, or Restore while maximized.
+    Maximize,
+    Close,
+}
+
+/// What the handler may ask of the main window's frame ([`WindowCx::window_cmd`]), as the caption
+/// buttons do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowCmd {
+    Minimize,
+    /// Maximize, or restore while maximized; Windows' animation and snap state stay.
+    ToggleMaximize,
+    /// As the frame's Close: the handler hears [`Event::Close`].
+    Close,
+}
+
 /// How a [`Window`] starts.
 #[derive(Clone, Copy, Debug)]
 pub struct WindowOptions<'a> {
@@ -348,6 +386,10 @@ pub struct WindowOptions<'a> {
     pub min_size: (u32, u32),
     /// Which presenters it may use.
     pub compose: Compose,
+    /// The handler draws the title bar (TD-0009 A5.5): the client area takes the caption's place,
+    /// the sides and bottom keep the system's resize borders, and [`Handler::hit_test`] says
+    /// where the caption and its buttons are.
+    pub custom_frame: bool,
 }
 
 /// Shows a modal error message with an OK button and no owner, for a GUI that can't start

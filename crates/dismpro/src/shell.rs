@@ -10,18 +10,22 @@ use std::fmt::Display;
 
 use dpro_app::{
     Rev,
-    app::{App, Effect, Msg},
+    app::{App, Effect, FrameCmd, Msg, TargetMsg},
     engine::{EngineEvent, TargetRow},
     targets::PillState,
 };
 use dpro_cli_fmt::messages::Messages;
 use dpro_core::target::Target;
 use dpro_ui::{
-    Cx,
+    Cx, Key, Popup, PopupKind,
     platform::{Model, Waker},
-    views::shell::{ShellText, view},
+    views::shell::{self as shell_view, Part, ShellText, view},
 };
-use dpro_win::gui::probe;
+use dpro_win::gui::{
+    NcHit, WindowCmd,
+    file_dialog::{Pick, PickMode, Picked},
+    probe,
+};
 
 use crate::{
     engine::{Bridge, NotSent},
@@ -49,6 +53,12 @@ pub(crate) struct Shell {
     events: Vec<EngineEvent>,
     /// The last command didn't fit the queue (`shell-engine-busy`).
     busy: bool,
+    /// A caption button's command, for the window once the event is done.
+    frame_cmd: Option<FrameCmd>,
+    /// Choose a folder… was picked: the system dialog is asked for.
+    pick_folder: bool,
+    /// `ui-picker-folder-title`, the dialog's title.
+    pick_title: String,
     /// The active target's folder, kept for `shell-target-gone` once its row is gone.
     last_path: String,
 }
@@ -65,6 +75,9 @@ impl Shell {
             fx: Vec::with_capacity(4),
             events: Vec::with_capacity(16),
             busy: false,
+            frame_cmd: None,
+            pick_folder: false,
+            pick_title: String::new(),
             last_path: String::new(),
         };
         shell.app.start(&mut shell.fx);
@@ -86,6 +99,8 @@ impl Shell {
                     state::save(&self.app.prefs).ok();
                 }
                 Effect::TargetShown => probe::target_shown(),
+                Effect::Frame(cmd) => self.frame_cmd = Some(cmd),
+                Effect::PickFolder => self.pick_folder = true,
             }
         }
     }
@@ -105,6 +120,22 @@ impl Shell {
         let t = &mut self.text;
         t.title = m.text("shell-title");
         t.page_title = m.text("shell-nav-overview");
+        t.caption = [
+            m.text("shell-caption-minimize"),
+            m.text("shell-caption-maximize"),
+            m.text("shell-caption-restore"),
+            m.text("shell-caption-close"),
+        ];
+        t.refresh = m.text("shell-target-refresh");
+        t.choose_folder = m.text("shell-target-choose-folder");
+        self.pick_title = m.text("ui-picker-folder-title");
+        t.switcher.clear();
+        for row in &targets.rows {
+            let kind = m.text(kind_id(row, targets.winpe));
+            let path = folder(&row.target);
+            let args: [(&str, &dyn Display); 2] = [("kind", &kind), ("path", &path)];
+            t.switcher.push((row.key, m.get("shell-target-row", &args)));
+        }
         t.pill_detail.clear();
         t.facts.clear();
         match (targets.state, active) {
@@ -169,6 +200,14 @@ fn folder(target: &Target) -> String {
     dpro_app::display::display_text(&path.to_string_lossy()).into_owned()
 }
 
+/// The folder dialog's answer: a folder to look in, or nothing (cancelled, or no dialog).
+fn folder_picked(picked: Picked) -> Msg {
+    match picked {
+        Ok(Some(path)) => Msg::Target(TargetMsg::Folder(path.to_string_lossy().into_owned())),
+        Ok(None) | Err(_) => Msg::Target(TargetMsg::Close),
+    }
+}
+
 /// `10.0.26100.2033`.
 fn version(build: dpro_core::plan::OsBuild) -> String {
     format!(
@@ -206,6 +245,57 @@ impl Model for Shell {
         self.effects();
         self.refresh_text();
         None
+    }
+
+    /// The switcher, under the pill.
+    fn popup(&self) -> Option<Popup<Msg>> {
+        self.app.switcher.then_some(Popup {
+            kind: PopupKind::Menu,
+            on_close: Msg::Target(TargetMsg::Close),
+        })
+    }
+
+    fn popup_view(&self, cx: &mut Cx<'_, Msg>) {
+        shell_view::switcher(&self.app, &self.text, cx);
+    }
+
+    fn frame_part(&self, key: Key) -> Option<NcHit> {
+        shell_view::part(key).map(|part| match part {
+            Part::Caption => NcHit::Caption,
+            Part::Minimize => NcHit::Minimize,
+            Part::Maximize => NcHit::Maximize,
+            Part::Close => NcHit::Close,
+        })
+    }
+
+    fn window_cmd(&mut self) -> Option<WindowCmd> {
+        self.frame_cmd.take().map(|cmd| match cmd {
+            FrameCmd::Minimize => WindowCmd::Minimize,
+            FrameCmd::ToggleMaximize => WindowCmd::ToggleMaximize,
+            FrameCmd::Close => WindowCmd::Close,
+        })
+    }
+
+    fn maximized(&mut self, on: bool) {
+        self.update(Msg::Maximized(on));
+    }
+
+    /// A disk, a VHD or media came or went: discovery runs again, keeping the targets' keys.
+    fn volumes_changed(&mut self) {
+        self.update(Msg::Target(TargetMsg::Refresh));
+    }
+
+    /// Choose a folder…'s system dialog. Without one (`WinPE`) nothing opens yet: the in-app
+    /// picker joins in slice 5c, and `--target` names a folder meanwhile.
+    fn picks(&mut self, mut f: impl FnMut(&Pick<'_>, fn(Picked) -> Msg)) {
+        if std::mem::take(&mut self.pick_folder) {
+            let pick = Pick {
+                mode: PickMode::Folder,
+                title: &self.pick_title,
+                start: None,
+            };
+            f(&pick, folder_picked);
+        }
     }
 
     /// No job runs before slice 5d, so the window closes at once: the preferences are saved and

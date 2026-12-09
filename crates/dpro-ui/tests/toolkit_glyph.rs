@@ -55,7 +55,7 @@ fn rect(ui: &Ui<u8>, path: &[Key]) -> Rect {
 #[test]
 fn every_icon_has_its_code_point_in_both_fonts() {
     // A3.3's verified table: Segoe Fluent Icons and Segoe MDL2 Assets share these.
-    let want: [(Icon, u32); 14] = [
+    let want: [(Icon, u32); 18] = [
         (Icon::CheckMark, 0xE73E),
         (Icon::ChevronDown, 0xE70D),
         (Icon::ChevronUp, 0xE70E),
@@ -70,6 +70,11 @@ fn every_icon_has_its_code_point_in_both_fonts() {
         (Icon::Folder, 0xE8B7),
         (Icon::Up, 0xE74A),
         (Icon::More, 0xE712),
+        // A5.5: the caption buttons.
+        (Icon::ChromeMinimize, 0xE921),
+        (Icon::ChromeMaximize, 0xE922),
+        (Icon::ChromeRestore, 0xE923),
+        (Icon::ChromeClose, 0xE8BB),
     ];
     assert_eq!(Icon::ALL.len(), want.len());
     for ((icon, code), all) in want.iter().zip(Icon::ALL) {

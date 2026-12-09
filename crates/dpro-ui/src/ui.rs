@@ -414,6 +414,29 @@ impl<M> Ui<M> {
         self.id(at)
     }
 
+    /// What `p` is in a custom title bar (TD-0009 A5.5): `part` of the deepest node under it, or
+    /// of the nearest ancestor `part` knows, stopping at the first interactive node, which is the
+    /// page's (the target pill, a button without a part). `None` over a scroll bar, outside the
+    /// window, or where no node has a part.
+    pub fn frame_part<T>(&self, p: Point, part: impl Fn(Key) -> Option<T>) -> Option<T> {
+        let (deepest, bar) = self.walk_at(p, |_| {});
+        if bar.is_some() {
+            return None;
+        }
+        let mut at = deepest;
+        while at != NIL {
+            let n = &self.nodes[at as usize];
+            if let Some(found) = part(n.key) {
+                return Some(found);
+            }
+            if n.interactive() {
+                return None;
+            }
+            at = n.parent;
+        }
+        None
+    }
+
     /// The children of `id`, in order.
     pub fn children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         let parent = self.index(id).unwrap_or(NIL);

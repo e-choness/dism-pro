@@ -3,6 +3,10 @@
 ## The title bar.
 
 shell-title = DISM Pro
+shell-caption-minimize = Minimize
+shell-caption-maximize = Maximize
+shell-caption-restore = Restore
+shell-caption-close = Close
 
 ## The target pill: the kind, then the detail.
 
@@ -14,6 +18,12 @@ shell-target-detail = { $edition } { $version } · { $path }
 shell-target-none = No Windows found
 shell-target-gone = { $path } is no longer available
 shell-target-arg-invalid = “{ $spec }” isn't a Windows installation DISM Pro can open.
+
+## The target switcher, under the pill.
+
+shell-target-row = { $kind } · { $path }
+shell-target-refresh = Refresh list
+shell-target-choose-folder = Choose a folder…
 
 ## Pages.
 
