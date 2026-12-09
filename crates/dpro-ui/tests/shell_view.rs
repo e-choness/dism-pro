@@ -20,6 +20,7 @@ use dpro_app::{
 use dpro_core::{id::TargetId, plan::OsBuild, target::Target};
 use dpro_ui::{
     FakeText, Input, Key, KeyCode, KeyEvent, Mods, Motion, Point, Size, Tri, Ui,
+    accesskit::Role as AkRole,
     composite::{PALETTE_LIST, PALETTE_STATUS},
     tokens::shell as shell_tokens,
     views::shell::{self, Part, ShellText, view},
@@ -258,7 +259,7 @@ fn the_rail_selects_the_route_and_collapses_to_named_icons() {
     let mut app = App::new(UiState::default(), false);
     let mut t = text("This PC");
     t.nav = ["Overview".into(), "Activity".into(), "Settings".into()];
-    let item = |key| [shell::BODY, shell::RAIL, key];
+    let item = |key| [shell::BODY, shell::RAIL, shell::RAIL_LIST, key];
     let selected = |ui: &Ui<Msg>, key| {
         ui.info(ui.find(&item(key)).expect("a rail item"))
             .expect("its info")
@@ -385,5 +386,102 @@ fn the_palette_shows_the_ranked_entries_and_the_highlight() {
     assert_eq!(
         shown(&ui, &[shell::PALETTE, PALETTE_STATUS]),
         t.palette.status
+    );
+}
+
+/// TD-0009 A5.4 (slice 5c): F6 goes title bar → rail → page and wraps; each region gets back the
+/// focus it last had; Shift+F6 goes the other way; without wrapping it stops at the end (where
+/// the host hands a shown toast the keyboard).
+#[test]
+fn f6_moves_through_the_regions_and_each_remembers_its_focus() {
+    let mut app = App::new(UiState::default(), false);
+    app.update(Msg::Navigate(Route::Settings), &mut Vec::new());
+    let mut t = text("This PC");
+    t.title_bar_region = "title bar".into();
+    t.nav = ["Overview".into(), "Activity".into(), "Settings".into()];
+    t.themes = ["System".into(), "Light".into(), "Dark".into()];
+    let mut ui = built(&app, &t);
+    let id = |ui: &Ui<Msg>, path: &[Key]| ui.find(path).expect("a node");
+    let toggle = id(&ui, &[shell::TITLE_BAR, shell::RAIL_TOGGLE]);
+    let pill = id(&ui, &[shell::TITLE_BAR, shell::PILL]);
+    let overview = id(
+        &ui,
+        &[
+            shell::BODY,
+            shell::RAIL,
+            shell::RAIL_LIST,
+            shell::NAV_OVERVIEW,
+        ],
+    );
+    let system = id(
+        &ui,
+        &[
+            shell::BODY,
+            shell::PAGE,
+            Key::name("theme-row"),
+            shell::THEME,
+            Key::index(0),
+        ],
+    );
+    assert_eq!(ui.cycle_region(true, true), Some(true));
+    assert_eq!(ui.focus(), Some(toggle), "the title bar's first stop");
+    let mut out = Vec::new();
+    ui.dispatch(
+        Input::Key(KeyEvent {
+            key: KeyCode::Tab,
+            down: true,
+            mods: Mods::default(),
+        }),
+        &mut out,
+    );
+    assert_eq!(ui.focus(), Some(pill));
+    assert_eq!(ui.cycle_region(true, true), Some(true));
+    assert_eq!(ui.focus(), Some(overview), "the rail");
+    assert_eq!(ui.cycle_region(true, true), Some(true));
+    assert_eq!(ui.focus(), Some(system), "the page: the picked theme");
+    assert_eq!(
+        ui.cycle_region(true, false),
+        Some(false),
+        "the end, for a toast"
+    );
+    assert_eq!(ui.focus(), Some(system));
+    assert_eq!(ui.cycle_region(true, true), Some(true));
+    assert_eq!(ui.focus(), Some(pill), "the title bar gives back the pill");
+    assert_eq!(ui.cycle_region(false, true), Some(true));
+    assert_eq!(ui.focus(), Some(system), "Shift+F6 wraps back to the page");
+}
+
+/// TD-0009 A5.4 (slice 5c): a client sees the title bar as a named region (a custom landmark),
+/// the rail as the Navigation landmark around its list, and the page as Main; the caption
+/// buttons' row is left out, so the buttons are the title bar's.
+#[test]
+fn a_client_sees_the_shells_landmarks() {
+    let app = App::new(UiState::default(), false);
+    let mut t = text("This PC");
+    t.title_bar_region = "title bar".into();
+    t.rail = "Pages".into();
+    let mut ui = built(&app, &t);
+    let tree = ui.a11y_tree();
+    let role = |path: &[Key]| {
+        let id = ui.find(path).expect("a node");
+        tree.nodes
+            .iter()
+            .find(|(ak, _)| ui.a11y_node(*ak) == Some(id))
+            .map(|(_, n)| n.role())
+    };
+    assert_eq!(role(&[shell::TITLE_BAR]), Some(AkRole::Region));
+    assert_eq!(role(&[shell::BODY, shell::RAIL]), Some(AkRole::Navigation));
+    assert_eq!(
+        role(&[shell::BODY, shell::RAIL, shell::RAIL_LIST]),
+        Some(AkRole::List)
+    );
+    assert_eq!(role(&[shell::BODY, shell::PAGE]), Some(AkRole::Main));
+    assert_eq!(
+        role(&[
+            shell::TITLE_BAR,
+            shell::CAPTION_BUTTONS,
+            shell::CAPTION_CLOSE
+        ]),
+        Some(AkRole::Button)
     );
 }

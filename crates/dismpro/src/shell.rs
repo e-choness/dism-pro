@@ -197,6 +197,7 @@ impl Shell {
             m.text("shell-settings-theme-dark"),
         ];
         t.glass = m.text("shell-settings-glass");
+        t.title_bar_region = m.text("shell-landmark-title-bar");
         t.caption = [
             m.text("shell-caption-minimize"),
             m.text("shell-caption-maximize"),

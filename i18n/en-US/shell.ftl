@@ -7,6 +7,8 @@ shell-caption-minimize = Minimize
 shell-caption-maximize = Maximize
 shell-caption-restore = Restore
 shell-caption-close = Close
+# How a screen reader names the title bar when it lists the window's landmarks.
+shell-landmark-title-bar = title bar
 
 ## The target pill: the kind, then the detail.
 

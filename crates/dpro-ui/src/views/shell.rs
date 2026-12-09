@@ -42,8 +42,10 @@ pub const BAR_ACTIVITY: Key = Key::name("activity");
 pub const BAR_SETTINGS: Key = Key::name("settings");
 /// The rail and the page, side by side.
 pub const BODY: Key = Key::name("body");
-/// The rail: the pages, one Tab stop.
+/// The rail, the Navigation landmark.
 pub const RAIL: Key = Key::name("rail");
+/// The rail's pages, a list: one Tab stop.
+pub const RAIL_LIST: Key = Key::name("pages");
 /// The rail's Overview.
 pub const NAV_OVERVIEW: Key = Key::name("overview");
 /// The rail's Activity.
@@ -121,6 +123,8 @@ pub struct ShellText {
     pub themes: [String; 3],
     /// `shell-settings-glass`.
     pub glass: String,
+    /// The title bar region's kind, `shell-landmark-title-bar`.
+    pub title_bar_region: String,
     pub palette: PaletteText,
 }
 
@@ -210,18 +214,24 @@ pub fn view(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
 fn title_bar(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
     let space = tokens::SPACE;
     cx.add_with(
-        Element::stack(TITLE_BAR).style(Style {
-            padding: Insets {
-                left: space[3],
-                ..Insets::all(0.0)
-            },
-            min: Size {
-                w: 0.0,
-                h: shell::TITLE_BAR,
-            },
-            justify: Justify::Start,
-            ..row(space[3])
-        }),
+        Element::stack(TITLE_BAR)
+            .style(Style {
+                padding: Insets {
+                    left: space[3],
+                    ..Insets::all(0.0)
+                },
+                min: Size {
+                    w: 0.0,
+                    h: shell::TITLE_BAR,
+                },
+                justify: Justify::Start,
+                ..row(space[3])
+            })
+            // The first F6 region; UI Automation lists it as a custom landmark.
+            .name(&text.title)
+            .landmark(Landmark::Region {
+                kind: &text.title_bar_region,
+            }),
         |cx| {
             icon_button(
                 RAIL_TOGGLE,
@@ -408,44 +418,55 @@ fn rail(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
     } else {
         shell::RAIL_W
     };
+    // The landmark goes on a plain container around the list (A4.5), as a web nav holds a ul.
     cx.add_with(
-        Element::list(RAIL)
+        Element::stack(RAIL)
             .style(Style {
                 width: Dim::Fixed(width),
-                padding: Insets::all(space[2]),
                 align: Align::Stretch,
-                ..column(space[1])
+                ..column(0.0)
             })
             .name(&text.rail)
             .landmark(Landmark::Navigation),
         |cx| {
-            let [overview, activity, _] = &text.nav;
-            for (key, icon, label, route) in [
-                (NAV_OVERVIEW, Icon::Home, overview, Route::Overview),
-                (NAV_ACTIVITY, Icon::History, activity, Route::Activity),
-            ] {
-                let on = app.route == route;
-                let mut item = Element::button(key, label, Msg::Navigate(route))
-                    .selected(on)
+            cx.add_with(
+                Element::list(RAIL_LIST)
                     .style(Style {
-                        min: Size {
-                            w: 0.0,
-                            h: shell::RAIL_ITEM,
-                        },
-                        padding: Insets::xy(space[3], 0.0),
-                        ..row(space[3])
+                        padding: Insets::all(space[2]),
+                        align: Align::Stretch,
+                        ..column(space[1])
                     })
-                    .look(if on { RAIL_SELECTED } else { Look::SUBTLE });
-                if collapsed {
-                    item = item.tooltip(label);
-                }
-                cx.add_with(item, |cx| {
-                    cx.add(Element::glyph(Key::name("glyph"), icon));
-                    if !collapsed {
-                        cx.add(Element::text(Key::name("label"), label));
+                    .name(&text.rail),
+                |cx| {
+                    let [overview, activity, _] = &text.nav;
+                    for (key, icon, label, route) in [
+                        (NAV_OVERVIEW, Icon::Home, overview, Route::Overview),
+                        (NAV_ACTIVITY, Icon::History, activity, Route::Activity),
+                    ] {
+                        let on = app.route == route;
+                        let mut item = Element::button(key, label, Msg::Navigate(route))
+                            .selected(on)
+                            .style(Style {
+                                min: Size {
+                                    w: 0.0,
+                                    h: shell::RAIL_ITEM,
+                                },
+                                padding: Insets::xy(space[3], 0.0),
+                                ..row(space[3])
+                            })
+                            .look(if on { RAIL_SELECTED } else { Look::SUBTLE });
+                        if collapsed {
+                            item = item.tooltip(label);
+                        }
+                        cx.add_with(item, |cx| {
+                            cx.add(Element::glyph(Key::name("glyph"), icon));
+                            if !collapsed {
+                                cx.add(Element::text(Key::name("label"), label));
+                            }
+                        });
                     }
-                });
-            }
+                },
+            );
         },
     );
 }
