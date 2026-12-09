@@ -202,7 +202,8 @@ fn the_title_bar_drags_except_on_the_pill_and_its_buttons_are_parts() {
         y: bar.y + bar.h + 40.0,
     };
     assert_eq!(part(below), None, "the page");
-    // G1's caption probe (ui-gates.ps1, Custom frame): 262 epx in from the right, 26 down.
+    // G1's caption probe (ui-gates.ps1, Custom frame): 262 epx in from the right, 26 down: the
+    // gap between the search box and Activity, the bar's own whatever the pill's width.
     let probe = Point {
         x: bar.x + bar.w - 262.0,
         y: bar.y + 26.0,
@@ -564,4 +565,69 @@ fn the_in_app_picker_takes_the_body_and_shows_its_error_and_drives() {
     let ui = built(&app, &t);
     assert!(ui.find(&[shell::BODY, shell::PICKER]).is_none());
     assert!(ui.find(&[shell::BODY, shell::RAIL]).is_some());
+}
+
+fn built_at(app: &App, text: &ShellText, w: f32) -> Ui<Msg> {
+    let mut ui = Ui::new(Size { w, h: 700.0 }, 1.0, Motion::STANDARD);
+    ui.build(|cx| view(app, text, cx));
+    ui.layout(&mut FakeText);
+    ui
+}
+
+/// TD-0009 A5.5's narrow widths: below 1000 epx the rail collapses ([≡] shows it in full until
+/// a page is picked) and the search box narrows; below 800 the title hides and the search box is
+/// an icon button; below 600 the pill drops its detail, which becomes its tooltip.
+#[test]
+fn narrow_widths_collapse_the_rail_hide_the_title_and_shrink_the_search_box() {
+    let mut app = App::new(UiState::default(), false);
+    let mut t = text("This PC");
+    t.pill_detail = "Windows 11 Pro 10.0.26100.1 · C:\\".into();
+    t.search = "Search commands and pages".into();
+    let rect =
+        |ui: &Ui<Msg>, path: &[Key]| ui.find(path).and_then(|id| ui.info(id)).map(|i| i.rect);
+    let rail_w = |ui: &Ui<Msg>| rect(ui, &[shell::BODY, shell::RAIL]).expect("the rail").w;
+    let search_w = |ui: &Ui<Msg>| {
+        rect(ui, &[shell::TITLE_BAR, shell::BAR_SEARCH])
+            .expect("search")
+            .w
+    };
+    let title = [shell::TITLE_BAR, Key::name("title")];
+    let detail = [shell::TITLE_BAR, shell::PILL, Key::name("detail")];
+
+    let ui = built_at(&app, &t, 1000.0);
+    assert_eq!(rail_w(&ui), shell_tokens::RAIL_W);
+    assert_eq!(search_w(&ui), shell_tokens::SEARCH_W);
+    assert!(rect(&ui, &title).is_some() && rect(&ui, &detail).is_some());
+
+    let ui = built_at(&app, &t, 900.0);
+    assert_eq!(rail_w(&ui), shell_tokens::RAIL_COLLAPSED_W);
+    assert_eq!(search_w(&ui), shell_tokens::SEARCH_W_NARROW);
+    app.update(Msg::RailOpen, &mut Vec::new());
+    assert_eq!(
+        rail_w(&built_at(&app, &t, 900.0)),
+        shell_tokens::RAIL_W,
+        "[≡] shows it"
+    );
+    app.update(Msg::Navigate(Route::Activity), &mut Vec::new());
+    assert!(!app.rail_open, "picking a page collapses it again");
+
+    let ui = built_at(&app, &t, 700.0);
+    assert!(rect(&ui, &title).is_none(), "the title hides");
+    assert_eq!(search_w(&ui), shell_tokens::TITLE_ICON_BUTTON);
+    assert!(rect(&ui, &detail).is_some());
+
+    let mut ui = built_at(&app, &t, 560.0);
+    assert!(rect(&ui, &detail).is_none(), "the pill drops its detail");
+    let pill = ui.find(&[shell::TITLE_BAR, shell::PILL]).expect("the pill");
+    let tree = ui.a11y_tree();
+    let described = tree
+        .nodes
+        .iter()
+        .find(|(ak, _)| ui.a11y_node(*ak) == Some(pill))
+        .and_then(|(_, n)| n.description().map(str::to_owned));
+    assert_eq!(
+        described.as_deref(),
+        Some(t.pill_detail.as_str()),
+        "its tooltip"
+    );
 }

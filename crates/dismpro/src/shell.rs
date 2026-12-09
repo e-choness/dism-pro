@@ -215,6 +215,11 @@ impl Shell {
             m.text("shell-caption-restore"),
             m.text("shell-caption-close"),
         ];
+        t.search = m.text("shell-search-placeholder");
+        t.search_keys = command::get(command::PALETTE.0)
+            .and_then(|c| c.accel)
+            .map(|a| accel_text(m, a))
+            .unwrap_or_default();
         t.refresh = m.text("shell-target-refresh");
         t.choose_folder = m.text("shell-target-choose-folder");
         self.pick_title = m.text("ui-picker-folder-title");

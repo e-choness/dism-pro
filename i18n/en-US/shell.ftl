@@ -11,6 +11,8 @@ shell-caption-close = Close
 shell-landmark-title-bar = title bar
 # How a screen reader names the in-app folder picker's sheet among the landmarks.
 shell-landmark-sheet = sheet
+# The title bar's search box: it opens the command palette.
+shell-search-placeholder = Search commands and pages
 
 ## The target pill: the kind, then the detail.
 

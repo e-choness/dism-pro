@@ -3035,9 +3035,9 @@ public static class FrameGate {
 }
 '@
 # dismpro.exe draws its title bar: WM_NCHITTEST answers the caption, the three buttons and the top
-# border at points computed from the tokens (52 epx bar, 46 epx caption buttons; the drag area ends
-# 254 epx from the right, past Activity and Settings at 40 epx with 12 epx gaps, and is at least
-# DRAG_MIN wide, so 262 epx in is the caption whatever the pill's width); UI Automation sees one
+# border at points computed from the tokens (52 epx bar, 46 epx caption buttons; 262 epx in from
+# the right is the 16 epx gap between the search box and Activity, past Settings and Activity at
+# 40 epx with 16 epx gaps: the bar's own, so the caption whatever the pill's width); UI Automation sees one
 # Minimize, Maximize and Close each (no stale system title bar); Maximize fills the work area
 # exactly and turns into Restore; Close closes. Snap layouts aren't checked: the runner's shell
 # may not show the flyout (A5.3).

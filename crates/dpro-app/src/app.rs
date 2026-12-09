@@ -81,6 +81,8 @@ pub enum Msg {
     Palette(PaletteMsg),
     /// The in-app folder picker.
     Picker(PickerMsg),
+    /// `[≡]` below the rail's breakpoint: the collapsed rail shows in full, or collapses again.
+    RailOpen,
 }
 
 /// The palette's messages.
@@ -173,6 +175,8 @@ pub struct App {
     pub maximized: bool,
     /// The target switcher is open under the pill.
     pub switcher: bool,
+    /// Below the rail's breakpoint, the rail shows in full (`[≡]`) until a page is picked.
+    pub rail_open: bool,
     pub palette: PaletteVm,
     /// Choose a folder…'s in-app picker, where there's no system dialog.
     pub sheet: PickerSheet,
@@ -192,6 +196,7 @@ impl App {
             shown: false,
             maximized: false,
             switcher: false,
+            rail_open: false,
             palette: PaletteVm::default(),
             sheet: PickerSheet::default(),
             rev: Rev::default(),
@@ -207,6 +212,10 @@ impl App {
     pub fn update(&mut self, msg: Msg, fx: &mut Vec<Effect>) {
         match msg {
             Msg::Navigate(route) => {
+                if self.rail_open {
+                    self.rail_open = false;
+                    self.rev.bump();
+                }
                 if route != self.route {
                     self.nav.visit(self.route);
                     self.route = route;
@@ -239,6 +248,10 @@ impl App {
             Msg::Prefs(msg) => self.prefs(msg, fx),
             Msg::Command(id) => self.run(id, fx),
             Msg::Palette(msg) => self.palette(msg, fx),
+            Msg::RailOpen => {
+                self.rail_open = !self.rail_open;
+                self.rev.bump();
+            }
             Msg::Picker(msg) => {
                 match self.sheet.update(msg) {
                     SheetStep::Nothing => {}

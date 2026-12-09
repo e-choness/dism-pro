@@ -10,6 +10,7 @@ use std::path::Path;
 
 use dpro_app::{
     app::{App, FrameCmd, Msg, PaletteMsg, PrefsMsg, Route, TargetMsg},
+    command,
     engine::TargetKey,
     picker::Listing,
     prefs::{Glass, ThemePref},
@@ -45,6 +46,8 @@ pub const RAIL_TOGGLE: Key = Key::name("rail-toggle");
 pub const BAR_ACTIVITY: Key = Key::name("activity");
 /// The title bar's Settings button.
 pub const BAR_SETTINGS: Key = Key::name("settings");
+/// The title bar's search box (an icon button below `BREAK_COMPACT`): it opens the palette.
+pub const BAR_SEARCH: Key = Key::name("search");
 /// The rail and the page, side by side.
 pub const BODY: Key = Key::name("body");
 /// The rail, the Navigation landmark.
@@ -146,6 +149,10 @@ pub struct ShellText {
     pub rail: String,
     /// `[≡]`'s name: `shell-rail-show` while the rail is collapsed, else `shell-rail-hide`.
     pub rail_toggle: String,
+    /// The search box's placeholder, `shell-search-placeholder`, and its name.
+    pub search: String,
+    /// The palette's keys on the search box's keycap: Ctrl+K.
+    pub search_keys: String,
     /// The pages' labels: `shell-nav-overview`, `-activity`, `-settings`.
     pub nav: [String; 3],
     /// Activity's empty page, `shell-activity-empty`.
@@ -432,15 +439,19 @@ fn title_bar(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
                 kind: &text.title_bar_region,
             }),
         |cx| {
-            icon_button(
-                RAIL_TOGGLE,
-                Icon::Navigation,
-                &text.rail_toggle,
-                Msg::Prefs(PrefsMsg::ToggleRail),
-                cx,
-            );
-            cx.add(Element::text(Key::name("title"), &text.title).text_style(STRONG));
-            pill(app, text, cx);
+            let width = cx.viewport().w;
+            // Below BREAK_RAIL the rail is collapsed, and [≡] shows it in full until a page is
+            // picked; at or above it, [≡] docks or undocks it, and that's saved.
+            let toggle = if width < shell::BREAK_RAIL {
+                Msg::RailOpen
+            } else {
+                Msg::Prefs(PrefsMsg::ToggleRail)
+            };
+            icon_button(RAIL_TOGGLE, Icon::Navigation, &text.rail_toggle, toggle, cx);
+            if width >= shell::BREAK_COMPACT {
+                cx.add(Element::text(Key::name("title"), &text.title).text_style(STRONG));
+            }
+            pill(app, text, width < shell::BREAK_MINIMAL, cx);
             // What's left between the pill and the buttons drags, never less than DRAG_MIN.
             cx.add(Element::stack(Key::name("drag")).style(Style {
                 grow: 1.0,
@@ -451,6 +462,7 @@ fn title_bar(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
                 ..Style::default()
             }));
             let [_, activity, settings] = &text.nav;
+            search_box(text, width, cx);
             icon_button(
                 BAR_ACTIVITY,
                 Icon::History,
@@ -466,6 +478,52 @@ fn title_bar(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
                 cx,
             );
             caption_buttons(app, text, cx);
+        },
+    );
+}
+
+/// The search box: the placeholder and the palette's keycap, `SEARCH_W` wide (`SEARCH_W_NARROW`
+/// below `BREAK_RAIL`); below `BREAK_COMPACT`, an icon button. Either opens the palette.
+fn search_box(text: &ShellText, width: f32, cx: &mut Cx<'_, Msg>) {
+    let open = Msg::Command(command::PALETTE);
+    if width < shell::BREAK_COMPACT {
+        icon_button(BAR_SEARCH, Icon::Search, &text.search, open, cx);
+        return;
+    }
+    let space = tokens::SPACE;
+    let w = if width < shell::BREAK_RAIL {
+        shell::SEARCH_W_NARROW
+    } else {
+        shell::SEARCH_W
+    };
+    let secondary = Look {
+        ink: Tone::TextSecondary,
+        ..Look::PLAIN
+    };
+    cx.add_with(
+        Element::button(BAR_SEARCH, "", open)
+            .name(&text.search)
+            .style(Style {
+                width: Dim::Fixed(w),
+                min: Size {
+                    w: 0.0,
+                    h: shell::TITLE_ICON_BUTTON,
+                },
+                padding: Insets::xy(space[3], 0.0),
+                ..row(space[2])
+            })
+            .look(Look::SECONDARY),
+        |cx| {
+            cx.add(Element::glyph(Key::name("glyph"), Icon::Search).look(secondary));
+            cx.add(
+                Element::text(Key::name("placeholder"), &text.search)
+                    .style(Style {
+                        grow: 1.0,
+                        ..Style::default()
+                    })
+                    .look(secondary),
+            );
+            cx.add(Element::text(Key::name("keys"), &text.search_keys).look(secondary));
         },
     );
 }
@@ -493,8 +551,9 @@ fn icon_button(key: Key, icon: Icon, name: &str, msg: Msg, cx: &mut Cx<'_, Msg>)
     );
 }
 
-/// The target pill: the kind, then the detail and ▾. It opens the switcher.
-fn pill(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
+/// The target pill: the kind, then the detail and ▾. It opens the switcher. `minimal` (below
+/// `BREAK_MINIMAL`), the detail is its tooltip.
+fn pill(app: &App, text: &ShellText, minimal: bool, cx: &mut Cx<'_, Msg>) {
     let state = app.targets.state;
     let ink = match state {
         PillState::Detecting | PillState::None => Tone::TextSecondary,
@@ -505,6 +564,7 @@ fn pill(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
     cx.add_with(
         Element::button(PILL, &text.pill, Msg::Target(TargetMsg::Toggle))
             .expanded(app.switcher)
+            .tooltip(if minimal { &text.pill_detail } else { "" })
             .style(Style {
                 padding: Insets::xy(space[3], space[1]),
                 ..row(space[1])
@@ -519,7 +579,7 @@ fn pill(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
                     .text_style(STRONG)
                     .look(Look { ink, ..Look::PLAIN }),
             );
-            if !text.pill_detail.is_empty() {
+            if !minimal && !text.pill_detail.is_empty() {
                 cx.add(
                     Element::text(Key::name("detail"), &text.pill_detail).look(Look {
                         ink: Tone::TextSecondary,
@@ -610,7 +670,11 @@ pub fn switcher(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
 /// The rail: the pages in 3.2, Overview and Activity (Settings is ⚙'s). Collapsed, items are icons
 /// only, named and tipped by their label.
 fn rail(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
-    let collapsed = app.rail_collapsed();
+    let collapsed = if cx.viewport().w < shell::BREAK_RAIL {
+        !app.rail_open
+    } else {
+        app.rail_collapsed()
+    };
     let space = tokens::SPACE;
     let width = if collapsed {
         shell::RAIL_COLLAPSED_W
@@ -677,7 +741,11 @@ fn page(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
         Element::stack(PAGE)
             .style(Style {
                 grow: 1.0,
-                padding: Insets::all(shell::PAGE_PAD),
+                padding: Insets::all(if cx.viewport().w < shell::BREAK_COMPACT {
+                    shell::PAGE_PAD_NARROW
+                } else {
+                    shell::PAGE_PAD
+                }),
                 max: Size {
                     w: shell::PAGE_MAX_W,
                     ..Size::INFINITE
