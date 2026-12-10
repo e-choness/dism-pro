@@ -323,6 +323,20 @@ jobs:
             Write-Host "::$kind title=DISM driver calls, $($mode[0]) (exit $code)::$text"
           }
           exit $failed
+      - name: T3 stale plans (offline image, TD-0009 A6.3)
+        # Through the facade with DismBackend: DISM.exe servicing the image, and a job file from
+        # another process, each make a plan stale with no journal left. Times the check (U32).
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $out = & dist-t3/stale_t3.exe "$env:RUNNER_TEMP\t3-image" 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $out
+          $kind = if ($code) { 'error' } else { 'notice' }
+          $text = $out.Trim().Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')
+          Write-Host "::$kind title=Stale plans (real Windows, exit $code)::$text"
+          exit $code
 
   health:
     # TD-0006 §10 (roadmap 2.6): the full scan and the repair take minutes each, so they run next to

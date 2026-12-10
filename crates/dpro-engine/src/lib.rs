@@ -11,6 +11,8 @@ mod crc32c;
 pub mod discover;
 #[cfg(windows)]
 pub mod dism_backend;
+#[cfg(windows)]
+pub mod dism_target;
 pub mod facade;
 pub mod health;
 pub mod identity;

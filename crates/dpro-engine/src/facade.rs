@@ -96,6 +96,10 @@ pub enum Refusal {
 pub enum PlanFailure {
     Plan(PlanError),
     Undo(UndoRefusal),
+    /// The job to undo has a journal that can't be read.
+    Journal(JournalError),
+    /// Driver changes go to offline images only in v1 (TD-0002 §5.6).
+    OfflineOnly,
     Os(OsError),
     TargetGone,
     Cancelled,
@@ -224,6 +228,12 @@ impl<T: FacadeTarget> Facade<T> {
     /// Forgets plan `id`; nothing if it isn't stored.
     pub fn discard(&mut self, id: PlanId) {
         self.plans.retain(|p| p.id != id);
+    }
+
+    /// Plan `id`, if it's stored.
+    #[must_use]
+    pub fn plan_of(&self, id: PlanId) -> Option<Arc<Plan>> {
+        self.stored(id).map(|p| Arc::clone(&p.plan))
     }
 
     /// Whether plan `id` is stored.

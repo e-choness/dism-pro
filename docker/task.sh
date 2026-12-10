@@ -123,7 +123,8 @@ case "${task}" in
     # Dev tools the T3 job runs on the x64 runner VM, never shipped (dist/ stays release-only):
     # regf_dump, the hive reader's side of .github/scripts/regf-check.ps1 (ADR-0008); pipe_t3,
     # the broker pipe probe (roadmap 2.7); wim_t3, the WIMGAPI probe (Wine has no wimgapi.dll,
-    # roadmap 2.3); drivers_t3, the DISM driver-call probe (roadmap 2.5); the dpro-win and
+    # roadmap 2.3); drivers_t3, the DISM driver-call probe (roadmap 2.5); stale_t3, the facade's
+    # stale check on the offline image (TD-0009 A6.3); the dpro-win and
     # dpro-broker test binaries, whose
     # crash-dump, pipe and peer tests need real Windows (dbghelp.dll, WER, integrity labels);
     # dismpro-cli's MCP stdio test, which needs dismapi.dll and runs the release CLI (DISMPRO_CLI);
@@ -136,7 +137,8 @@ case "${task}" in
     # (TD-0009 A2.9), which Wine's UIA can't stand in for.
     xwin_splat
     t=x86_64-pc-windows-msvc
-    cargo xwin build --locked --release -p dpro-engine --example regf_dump --target "${t}" "$@"
+    cargo xwin build --locked --release -p dpro-engine --example regf_dump --example stale_t3 \
+      --target "${t}" "$@"
     cargo xwin build --locked --release -p dpro-sys --example ffi-check-source --target "${t}" "$@"
     cargo xwin build --locked --release -p dpro-win --example pipe_t3 --example wim_t3 \
       --example drivers_t3 --target "${t}" "$@"
@@ -169,7 +171,7 @@ case "${task}" in
     rm -rf dist-t3
     mkdir -p dist-t3
     cp "target/${t}/release/examples/file_dialog_t3.exe" dist-t3/
-    cp "target/${t}/release/examples/"{regf_dump,pipe_t3,wim_t3,drivers_t3,ffi-check-source}.exe \
+    cp "target/${t}/release/examples/"{regf_dump,stale_t3,pipe_t3,wim_t3,drivers_t3,ffi-check-source}.exe \
       "target/${t}/release/examples/"{bare_window,shell}.exe dist-t3/
     cp "${win_tests:?no dpro-win test binary}" dist-t3/dpro-win-tests.exe
     cp "${broker_tests:?no dpro-broker test binary}" dist-t3/dpro-broker-tests.exe
