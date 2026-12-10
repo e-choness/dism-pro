@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod actor;
+pub mod basis;
 mod crc32c;
 pub mod discover;
 #[cfg(windows)]
