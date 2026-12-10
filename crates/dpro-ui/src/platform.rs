@@ -232,6 +232,26 @@ pub trait Model {
     fn close_requested(&mut self) -> bool {
         true
     }
+
+    /// What the node keyed `key` is in a custom title bar ([`WindowOptions::custom_frame`]): the
+    /// drag area, or a caption button. Asked on every `WM_NCHITTEST`, from the deepest node under
+    /// the point up to the first interactive one; `None` for most keys. By default, none, and
+    /// the whole window is the page's.
+    fn frame_part(&self, _key: Key) -> Option<gui::NcHit> {
+        None
+    }
+
+    /// Takes the frame command the model asks for, if any (a caption button's, by click, key or
+    /// UI Automation's Invoke), after every event; the window does it once the event is done.
+    fn window_cmd(&mut self) -> Option<gui::WindowCmd> {
+        None
+    }
+
+    /// The window was maximized (`true`) or restored: the Maximize button shows Restore.
+    fn maximized(&mut self, _on: bool) {}
+
+    /// A volume arrived or left (a disk, a VHD, media): the model may look for targets again.
+    fn volumes_changed(&mut self) {}
 }
 
 /// The user's formats (TD-0009 A2.5): Windows' days, moments and decimal separator, with the
@@ -285,6 +305,8 @@ pub struct Host<P: Model> {
     toast_return: Option<crate::FocusMemo>,
     /// The model has the window's [`Waker`] (slice 6e).
     attached: bool,
+    /// The window is maximized, as the model last heard.
+    maximized: bool,
     /// The window answers every pick Unavailable, so the model's in-app picker opens
     /// ([`Host::without_file_dialog`]).
     no_file_dialog: bool,
@@ -336,6 +358,7 @@ impl<P: Model> Host<P> {
             tip_text: String::new(),
             toast_return: None,
             attached: false,
+            maximized: false,
             no_file_dialog: false,
             pick_on: None,
         }
@@ -518,6 +541,9 @@ impl<P: Model> Host<P> {
         }
         self.queue_notices();
         self.request_pick(cx);
+        if let Some(cmd) = self.model.window_cmd() {
+            cx.window_cmd(cmd);
+        }
         self.sync_popup(cx);
         self.sync_toast(cx);
         // Before the damage goes out: a blink damages the caret.
@@ -623,6 +649,15 @@ impl<P: Model> Host<P> {
                 });
                 // The window's canvas is new and blank.
                 self.ui.repaint_all();
+                let maximized = cx.is_maximized();
+                if maximized != self.maximized {
+                    self.maximized = maximized;
+                    self.model.maximized(maximized);
+                }
+                true
+            }
+            Event::Volumes => {
+                self.model.volumes_changed();
                 true
             }
             Event::PointerMove(p) => self.input(Input::PointerMove(at(p))),
@@ -739,6 +774,19 @@ impl<P: Model> Handler for Host<P> {
             ui.paint(&mut canvas, self.text.as_mut(), &theme);
         }
         ui.clear_damage();
+    }
+
+    /// The model's part for the deepest node under `p` or its nearest keyed ancestor, up to the
+    /// first interactive node; the page's elsewhere (TD-0009 A5.5).
+    fn hit_test(&self, p: PointPx) -> gui::NcHit {
+        let scale = self.ui.scale();
+        let at = Point {
+            x: logical(p.x, scale),
+            y: logical(p.y, scale),
+        };
+        self.ui
+            .frame_part(at, |key| self.model.frame_part(key))
+            .unwrap_or_default()
     }
 
     fn cursor(&self) -> gui::Cursor {
@@ -1358,6 +1406,7 @@ mod tests {
             size: (200, 100),
             min_size: (100, 100),
             compose: Compose::Never,
+            custom_frame: false,
         };
         // Its first event (before the window returns) frames, and the frame hands the pick over.
         let window = Window::new(&options, Box::new(host)).expect("a window");

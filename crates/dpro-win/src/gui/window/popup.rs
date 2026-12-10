@@ -1036,6 +1036,7 @@ mod tests {
             size: (320, 200),
             min_size: (100, 100),
             compose: Compose::Never,
+            custom_frame: false,
         };
         let window = Window::new(&options, Box::new(handler)).expect("a window");
         (window, log, paints)

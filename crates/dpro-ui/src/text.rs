@@ -68,11 +68,18 @@ pub enum Icon {
     /// The picker's Up one level.
     Up,
     More,
+    // TD-0009 A5.5 (roadmap 3.2 slice 5b): the caption buttons, at the code points Segoe Fluent
+    // Icons and Segoe MDL2 Assets share (ChromeMinimize, ChromeMaximize, ChromeRestore,
+    // ChromeClose).
+    ChromeMinimize,
+    ChromeMaximize,
+    ChromeRestore,
+    ChromeClose,
 }
 
 impl Icon {
     /// Every icon, in declaration order: what the icon-font checks walk (TD-0009 A3.9).
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 18] = [
         Self::CheckMark,
         Self::ChevronDown,
         Self::ChevronUp,
@@ -87,6 +94,10 @@ impl Icon {
         Self::Folder,
         Self::Up,
         Self::More,
+        Self::ChromeMinimize,
+        Self::ChromeMaximize,
+        Self::ChromeRestore,
+        Self::ChromeClose,
     ];
 
     /// Its code point in both icon fonts.
@@ -107,6 +118,10 @@ impl Icon {
             Self::Folder => 0xE8B7,
             Self::Up => 0xE74A,
             Self::More => 0xE712,
+            Self::ChromeMinimize => 0xE921,
+            Self::ChromeMaximize => 0xE922,
+            Self::ChromeRestore => 0xE923,
+            Self::ChromeClose => 0xE8BB,
         }
     }
 }

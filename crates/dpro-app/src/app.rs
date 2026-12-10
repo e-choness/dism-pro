@@ -65,15 +65,35 @@ pub enum Msg {
     Forward,
     Target(TargetMsg),
     Engine(EngineEvent),
+    /// A caption button, by click, key or UI Automation's Invoke (A5.5).
+    Frame(FrameCmd),
+    /// The window was maximized (`true`) or restored: Maximize shows Restore.
+    Maximized(bool),
+}
+
+/// What a caption button asks of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameCmd {
+    Minimize,
+    /// Maximize, or Restore while maximized.
+    ToggleMaximize,
+    /// Close: the binary's close guard decides (5d).
+    Close,
 }
 
 /// The target switcher's messages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TargetMsg {
+    /// The pill was clicked: the switcher opens, or closes if it's open.
+    Toggle,
+    /// The switcher closed without a pick (Esc, a click outside).
+    Close,
     /// A target picked in the switcher or the palette.
     Pick(TargetKey),
     /// "Refresh list", or a volume came or went (`WM_DEVICECHANGE`).
     Refresh,
+    /// "Choose a folder…": the system's folder dialog, or the in-app picker without it.
+    ChooseFolder,
     /// "Choose a folder…" answered.
     Folder(String),
 }
@@ -86,10 +106,18 @@ pub enum Effect {
     SavePrefs,
     /// The active target is on screen from the next paint (`probe::target_shown`, U24).
     TargetShown,
+    /// A caption button's command for the window.
+    Frame(FrameCmd),
+    /// Ask for a folder to look in for Windows (`TargetMsg::Folder` brings it).
+    PickFolder,
 }
 
 /// The shell's state.
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about the shell (the engine stopped, the probe reported, the window maximized, the switcher open), not states of one machine"
+)]
 pub struct App {
     pub route: Route,
     pub nav: Nav,
@@ -99,6 +127,10 @@ pub struct App {
     pub stopped: bool,
     /// The target probe's moment was reported.
     shown: bool,
+    /// The window is maximized: the Maximize button shows Restore.
+    pub maximized: bool,
+    /// The target switcher is open under the pill.
+    pub switcher: bool,
     pub rev: Rev,
 }
 
@@ -113,6 +145,8 @@ impl App {
             prefs,
             stopped: false,
             shown: false,
+            maximized: false,
+            switcher: false,
             rev: Rev::default(),
         }
     }
@@ -148,6 +182,21 @@ impl App {
             }
             Msg::Target(msg) => self.target(msg, fx),
             Msg::Engine(event) => self.engine(event, fx),
+            Msg::Frame(cmd) => fx.push(Effect::Frame(cmd)),
+            Msg::Maximized(on) => {
+                if on != self.maximized {
+                    self.maximized = on;
+                    self.rev.bump();
+                }
+            }
+        }
+    }
+
+    /// Opens or closes the switcher.
+    fn set_switcher(&mut self, open: bool) {
+        if self.switcher != open {
+            self.switcher = open;
+            self.rev.bump();
         }
     }
 
@@ -159,13 +208,20 @@ impl App {
 
     fn target(&mut self, msg: TargetMsg, fx: &mut Vec<Effect>) {
         match msg {
+            TargetMsg::Toggle => self.set_switcher(!self.switcher),
+            TargetMsg::Close => self.set_switcher(false),
             TargetMsg::Pick(key) => {
+                self.set_switcher(false);
                 if let Some(key) = self.targets.pick(key) {
                     self.command(EngineCommand::Activate(key), fx);
                     self.rev.bump();
                 }
             }
             TargetMsg::Refresh => self.command(EngineCommand::Discover, fx),
+            TargetMsg::ChooseFolder => {
+                self.set_switcher(false);
+                fx.push(Effect::PickFolder);
+            }
             TargetMsg::Folder(path) => self.command(EngineCommand::AddFolder(path), fx),
         }
     }
@@ -278,5 +334,62 @@ mod tests {
         app.update(Msg::Target(TargetMsg::Refresh), &mut fx);
         assert_eq!(fx, Vec::<Effect>::new());
         assert!(app.stopped);
+    }
+
+    #[test]
+    fn the_switcher_opens_from_the_pill_and_closes_on_a_pick_or_a_folder() {
+        let mut app = App::new(UiState::default(), false);
+        let mut fx = Vec::new();
+        app.update(
+            Msg::Engine(EngineEvent::Targets {
+                rows: vec![online()],
+                requested: None,
+            }),
+            &mut fx,
+        );
+        fx.clear();
+        app.update(Msg::Target(TargetMsg::Toggle), &mut fx);
+        assert!(app.switcher);
+        app.update(Msg::Target(TargetMsg::Toggle), &mut fx);
+        assert!(!app.switcher, "the pill closes it again");
+        app.update(Msg::Target(TargetMsg::Toggle), &mut fx);
+        app.update(Msg::Target(TargetMsg::Pick(TargetKey(0))), &mut fx);
+        assert!(!app.switcher);
+        assert_eq!(fx, Vec::<Effect>::new(), "the active target, picked again");
+        app.update(Msg::Target(TargetMsg::Toggle), &mut fx);
+        app.update(Msg::Target(TargetMsg::ChooseFolder), &mut fx);
+        assert!(!app.switcher);
+        assert_eq!(fx, [Effect::PickFolder]);
+        fx.clear();
+        app.update(Msg::Target(TargetMsg::Close), &mut fx);
+        assert_eq!(fx, Vec::<Effect>::new());
+    }
+
+    #[test]
+    fn caption_buttons_ask_the_window_and_maximized_moves_the_revision_once() {
+        let mut app = App::new(UiState::default(), false);
+        let mut fx = Vec::new();
+        for cmd in [
+            FrameCmd::Minimize,
+            FrameCmd::ToggleMaximize,
+            FrameCmd::Close,
+        ] {
+            app.update(Msg::Frame(cmd), &mut fx);
+        }
+        assert_eq!(
+            fx,
+            [
+                Effect::Frame(FrameCmd::Minimize),
+                Effect::Frame(FrameCmd::ToggleMaximize),
+                Effect::Frame(FrameCmd::Close),
+            ]
+        );
+        let rev = app.rev;
+        app.update(Msg::Maximized(true), &mut fx);
+        assert!(app.maximized);
+        assert_ne!(app.rev, rev);
+        let rev = app.rev;
+        app.update(Msg::Maximized(true), &mut fx);
+        assert_eq!(app.rev, rev, "no change, no rebuild of the text");
     }
 }

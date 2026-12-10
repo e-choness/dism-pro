@@ -398,8 +398,13 @@ impl<P: Model> Host<P> {
                 })
             }
             // The main window's alone: its DPI (a popup's is its monitor's), its settings, its
-            // clock, and its context requests.
-            Event::Dpi(_) | Event::Env(_) | Event::Wake | Event::Frame | Event::ContextMenu(_) => {
+            // clock, its context requests and the volumes it hears of.
+            Event::Dpi(_)
+            | Event::Env(_)
+            | Event::Wake
+            | Event::Frame
+            | Event::ContextMenu(_)
+            | Event::Volumes => {
                 return false;
             }
         };

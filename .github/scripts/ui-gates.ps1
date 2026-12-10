@@ -163,6 +163,11 @@ raw-API baseline, measured in this job, so it holds on whatever machine the runn
       <= 250 ms (doc 04).
   U25 dismpro.exe's idle working set: U6 and U7's gates on `app`, with the engine's share
       (app minus shell) reported, advisory <= 6 MiB.
+  Custom frame (TD-0009 A5.5, A5.9, slice 5b): dismpro.exe draws its title bar. Gates:
+      WM_NCHITTEST answers 2, 8, 9, 20, 1, 12, 13 and 14 at the caption, Minimize, Maximize,
+      Close, the page and the top border and corners; UI Automation sees exactly one Minimize,
+      Maximize and Close; Invoke Maximize fills the work area exactly and shows Restore, Invoke
+      Restore restores, Invoke Close closes. Snap layouts aren't checked (A5.3).
 
 dismpro.exe runs as `app` in U4, U6 and U7 next to dpro-ui's `shell` example. The widget sections
 (U12 and on) stay on the `shell` example until the product has their content (TD-0009 A5.5).
@@ -2990,6 +2995,127 @@ try {
 foreach ($k in $checks.Keys) { $lines += '{0,-50} {1}' -f $k, (Format-Verdict $checks[$k]) }
 $ok = $checks.Count -gt 0 -and -not ($checks.Values -contains $false)
 Publish 'Accessibility depth: menus' $lines $ok
+if (-not $ok) { $failed++ }
+
+# Custom frame (TD-0009 A5.5, A5.9, roadmap 3.2 slice 5b) -------------------------------------------
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class FrameGate {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+    [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out RECT r);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref POINT p);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] public static extern bool GetMonitorInfoW(IntPtr mon, ref MONITORINFO mi);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    // WM_NCHITTEST at a client point, as Windows sends it: signed screen coordinates.
+    public static int Hit(IntPtr hwnd, int x, int y) {
+        POINT p = new POINT { X = x, Y = y };
+        ClientToScreen(hwnd, ref p);
+        long lp = ((long)(p.Y & 0xFFFF) << 16) | (long)(p.X & 0xFFFF);
+        return (int)SendMessageW(hwnd, 0x0084, IntPtr.Zero, new IntPtr(lp));
+    }
+    // The client area's screen rectangle.
+    public static RECT ClientOnScreen(IntPtr hwnd) {
+        RECT c; GetClientRect(hwnd, out c);
+        POINT p = new POINT { X = 0, Y = 0 };
+        ClientToScreen(hwnd, ref p);
+        return new RECT { Left = p.X, Top = p.Y, Right = p.X + c.Right, Bottom = p.Y + c.Bottom };
+    }
+    public static RECT Work(IntPtr hwnd) {
+        MONITORINFO mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+        GetMonitorInfoW(MonitorFromWindow(hwnd, 2), ref mi);
+        return mi.rcWork;
+    }
+}
+'@
+# dismpro.exe draws its title bar: WM_NCHITTEST answers the caption, the three buttons and the top
+# border at points computed from the tokens (52 epx bar, 46 epx buttons); UI Automation sees one
+# Minimize, Maximize and Close each (no stale system title bar); Maximize fills the work area
+# exactly and turns into Restore; Close closes. Snap layouts aren't checked: the runner's shell
+# may not show the flyout (A5.3).
+$lines = @("dismpro.exe's custom frame at $Size (gates)")
+$checks = [ordered]@{}
+$p = Start-Process -FilePath $exe.app -ArgumentList @('--size', $Size) -PassThru
+$null = $p.Handle
+$hwnd = [IntPtr]::Zero
+try {
+    $shown = Wait-Until { $p.Refresh(); $script:hwnd = $p.MainWindowHandle; $script:hwnd -ne [IntPtr]::Zero -and [UiaGateWin32]::IsWindowVisible($script:hwnd) } 30000
+    if (-not $shown) { throw "dismpro.exe showed no window in 30 s ($(if ($p.HasExited) { "exited with code $($p.ExitCode)" } else { 'still running' }))" }
+    $root = $ae::FromHandle($hwnd)
+    $close = $null
+    $null = Wait-Until { $script:close = Find-Elements $root $types::Button 'Close' | Select-Object -First 1; $null -ne $script:close } 10000
+    $checks['the tree has Close'] = $null -ne $close
+    $s = [FrameGate]::GetDpiForWindow($hwnd) / 96.0
+    $c = New-Object FrameGate+RECT
+    [void][FrameGate]::GetClientRect($hwnd, [ref] $c)
+    $w = $c.Right
+    $y = [int](26 * $s)
+    $want = [ordered]@{
+        'caption (2)'        = @([int]($w / 2), $y, 2)
+        'Minimize (8)'       = @([int]($w - 115 * $s), $y, 8)
+        'Maximize (9)'       = @([int]($w - 69 * $s), $y, 9)
+        'Close (20)'         = @([int]($w - 23 * $s), $y, 20)
+        'page (1)'           = @([int]($w / 2), [int](300 * $s), 1)
+        'top border (12)'    = @([int]($w / 2), 1, 12)
+        'top left (13)'      = @(1, 1, 13)
+        'top right (14)'     = @(($w - 2), 1, 14)
+    }
+    $got = @()
+    foreach ($k in $want.Keys) {
+        $x, $yy, $code = $want[$k]
+        $hit = [FrameGate]::Hit($hwnd, $x, $yy)
+        $got += "$k at ($x, $yy): $hit"
+        $checks["WM_NCHITTEST $k"] = $hit -eq $code
+    }
+    $lines += "hit tests: $($got -join '; ')"
+    foreach ($name in 'Minimize', 'Maximize', 'Close') {
+        $n = @(Find-Elements $root $types::Button $name).Count
+        $lines += "UIA buttons named $name`: $n"
+        $checks["one $name button"] = $n -eq 1
+    }
+    $max = Find-Elements $root $types::Button 'Maximize' | Select-Object -First 1
+    if ($max) {
+        (Get-Pattern $max ([Windows.Automation.InvokePattern]::Pattern)).Invoke()
+        $zoomed = Wait-Until { [FrameGate]::IsZoomed($hwnd) } 3000
+        $checks['Invoke Maximize maximizes'] = $zoomed
+        if ($zoomed) {
+            Start-Sleep -Milliseconds 300
+            $client = [FrameGate]::ClientOnScreen($hwnd)
+            $work = [FrameGate]::Work($hwnd)
+            $lines += "maximized: client ($($client.Left), $($client.Top), $($client.Right), $($client.Bottom)), work area ($($work.Left), $($work.Top), $($work.Right), $($work.Bottom))"
+            $checks['maximized, the client area is the work area'] = $client.Left -eq $work.Left -and $client.Top -eq $work.Top -and $client.Right -eq $work.Right -and $client.Bottom -eq $work.Bottom
+            $restore = $null
+            $null = Wait-Until { $script:restore = Find-Elements $root $types::Button 'Restore' | Select-Object -First 1; $null -ne $script:restore } 3000
+            $checks['Maximize became Restore'] = $null -ne $restore
+            if ($restore) {
+                (Get-Pattern $restore ([Windows.Automation.InvokePattern]::Pattern)).Invoke()
+                $checks['Invoke Restore restores'] = Wait-Until { -not [FrameGate]::IsZoomed($hwnd) } 3000
+            }
+        }
+    }
+    $close = Find-Elements $root $types::Button 'Close' | Select-Object -First 1
+    if ($close) {
+        (Get-Pattern $close ([Windows.Automation.InvokePattern]::Pattern)).Invoke()
+        $checks['Invoke Close closes'] = $p.WaitForExit(5000)
+    }
+} catch {
+    $lines += "custom frame FAILED: $($_.Exception.Message)"
+    $checks['ran'] = $false
+} finally {
+    if (-not $p.HasExited) {
+        if ($hwnd -ne [IntPtr]::Zero) { [void][UiaGateWin32]::PostMessageW($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) } # WM_CLOSE
+        if (-not $p.WaitForExit(5000)) { $p.Kill() }
+    }
+}
+foreach ($k in $checks.Keys) { $lines += '{0,-50} {1}' -f $k, (Format-Verdict $checks[$k]) }
+$ok = $checks.Count -gt 0 -and -not ($checks.Values -contains $false)
+Publish 'Custom frame' $lines $ok
 if (-not $ok) { $failed++ }
 
 exit $failed

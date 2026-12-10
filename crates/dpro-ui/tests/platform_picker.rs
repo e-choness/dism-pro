@@ -133,6 +133,7 @@ fn without_the_dialog_browse_opens_the_in_app_picker_every_time() {
         size: (640, 480),
         min_size: (320, 240),
         compose: Compose::Never,
+        custom_frame: false,
     };
     let window = Window::new(&options, Box::new(host)).expect("a window");
     assert_eq!(
