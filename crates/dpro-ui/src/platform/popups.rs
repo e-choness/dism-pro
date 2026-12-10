@@ -311,7 +311,8 @@ impl<P: Model> Host<P> {
     /// and the popup isn't composed (no backdrop shows through it), which paints solid.
     pub(super) fn popup_theme(&self, kind: gui::PopupKind) -> Theme {
         if self.theme.is_glass() && !self.layers[slot(kind)].presenter.composed {
-            self.env.map_or(Theme::LIGHT, |env| theme_of(&env))
+            self.env
+                .map_or(Theme::LIGHT, |env| theme_of(&env, self.look.0))
         } else {
             self.theme
         }
@@ -404,7 +405,8 @@ impl<P: Model> Host<P> {
             | Event::Wake
             | Event::Frame
             | Event::ContextMenu(_)
-            | Event::Volumes => {
+            | Event::Volumes
+            | Event::History(_) => {
                 return false;
             }
         };
@@ -429,8 +431,10 @@ impl<P: Model> Host<P> {
         }
     }
 
-    /// A key in the main window: F6 gives a shown toast the keyboard (A3.5 (7)); otherwise the
-    /// page takes it, and a key down it doesn't use goes to the model's accelerators.
+    /// A key in the main window: F6 and Shift+F6 move through the page's landmarks (the title
+    /// bar, the rail, the page: TD-0009 A5.4), and past the last (or the first) give a shown toast
+    /// the keyboard (A3.5 (7)) before wrapping; otherwise the page takes it, and a key down it
+    /// doesn't use goes to the model's accelerators.
     pub(super) fn main_key(
         &mut self,
         vk: u16,
@@ -438,15 +442,17 @@ impl<P: Model> Host<P> {
         mods: gui::Mods,
         cx: &mut WindowCx<'_>,
     ) -> bool {
-        if down
-            && vk == VK_F6
-            && !mods.ctrl
-            && !mods.alt
-            && self.layers[slot(gui::PopupKind::Toast)].shown
-        {
-            self.enter_toast();
-            cx.activate(Surface::Popup(gui::PopupKind::Toast));
-            return true;
+        if down && vk == VK_F6 && !mods.ctrl && !mods.alt {
+            let toast = self.layers[slot(gui::PopupKind::Toast)].shown;
+            match self.ui.cycle_region(!mods.shift, !toast) {
+                Some(true) => return true,
+                _ if toast => {
+                    self.enter_toast();
+                    cx.activate(Surface::Popup(gui::PopupKind::Toast));
+                    return true;
+                }
+                _ => {}
+            }
         }
         let key = KeyEvent {
             key: key_code(vk),

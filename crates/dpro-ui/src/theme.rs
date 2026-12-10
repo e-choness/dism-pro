@@ -976,6 +976,11 @@ pub mod tokens {
         pub const CONTROL_H: f32 = 32.0;
         /// The drive list's least width: `C:\` and its chevron at 100 % text.
         pub const DRIVES_W: f32 = 88.0;
+        /// The Name column's least width.
+        pub const NAME_MIN: f32 = 160.0;
+        /// The Date modified column's width, and its least.
+        pub const MODIFIED_W: f32 = 160.0;
+        pub const MODIFIED_MIN: f32 = 96.0;
     }
 
     // Roadmap 3.2: the app shell (TD-0009 A5.5; artboards 01, 03 and 06, doc 05 §4).
@@ -990,6 +995,9 @@ pub mod tokens {
         pub const TITLE_ICON_BUTTON: f32 = 40.0;
         /// The least drag area the bar keeps at any width.
         pub const DRAG_MIN: f32 = 40.0;
+        /// The least the target pill shrinks to: its detail trims first, then its kind; ▾ stays. At
+        /// 800 epx, just above `BREAK_COMPACT`, the bar's fixed parts leave it about this much.
+        pub const PILL_MIN: f32 = 96.0;
         /// The search box, and below [`BREAK_RAIL`].
         pub const SEARCH_W: f32 = 320.0;
         pub const SEARCH_W_NARROW: f32 = 200.0;

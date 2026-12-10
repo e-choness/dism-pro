@@ -194,6 +194,12 @@ pub trait Model {
         None
     }
 
+    /// The message the mouse's back button (`back`) or forward button sends, or a keyboard's
+    /// browser keys: Back and Forward through the pages. `None` if it's none.
+    fn history(&self, _back: bool) -> Option<Self::Msg> {
+        None
+    }
+
     // Slice 7b (TD-0009 A4.5).
 
     /// The model's clock (TD-0009 A4.5): after every event, before the view is built, at
@@ -233,6 +239,10 @@ pub trait Model {
         true
     }
 
+    /// The window is closing, at `placement`: the model may save it, to open there next time
+    /// ([`WindowOptions::placement`](gui::WindowOptions::placement), TD-0009 A5.5).
+    fn closing(&mut self, _placement: gui::WindowPlacement) {}
+
     /// What the node keyed `key` is in a custom title bar ([`WindowOptions::custom_frame`]): the
     /// drag area, or a caption button. Asked on every `WM_NCHITTEST`, from the deepest node under
     /// the point up to the first interactive one; `None` for most keys. By default, none, and
@@ -252,6 +262,18 @@ pub trait Model {
 
     /// A volume arrived or left (a disk, a VHD, media): the model may look for targets again.
     fn volumes_changed(&mut self) {}
+
+    /// The light or dark the user chose for the app (Settings › Appearance); `None` follows
+    /// Windows' app mode. High contrast wins either way. Asked after every event.
+    fn scheme(&self) -> Option<Scheme> {
+        None
+    }
+
+    /// Whether the user let the app use glass (`Auto`) or not (`Off`); `None` keeps the host's
+    /// preference. `--materials glass` wins either way. Asked after every event.
+    fn glass(&self) -> Option<GlassPref> {
+        None
+    }
 }
 
 /// The user's formats (TD-0009 A2.5): Windows' days, moments and decimal separator, with the
@@ -307,6 +329,8 @@ pub struct Host<P: Model> {
     attached: bool,
     /// The window is maximized, as the model last heard.
     maximized: bool,
+    /// The model's theme and glass choices, as the materials were last made for them.
+    look: (Option<Scheme>, Option<GlassPref>),
     /// The window answers every pick Unavailable, so the model's in-app picker opens
     /// ([`Host::without_file_dialog`]).
     no_file_dialog: bool,
@@ -336,10 +360,12 @@ impl<P: Model> std::fmt::Debug for Host<P> {
 
 impl<P: Model> Host<P> {
     /// The window sends its presenter, Windows' settings, its DPI and its size before the first
-    /// frame, so the [`Ui`] starts empty, light and solid. `glass` is the user's preference (or
-    /// `--materials`).
+    /// frame, so the [`Ui`] starts empty, light and solid. `glass` is `--materials`, which wins over
+    /// the model's [glass](Model::glass) when it isn't `Auto`; the model's theme and glass are read
+    /// now, so the first frame has them.
     #[must_use]
     pub fn new(model: P, text: Box<dyn TextSystem>, glass: GlassPref) -> Self {
+        let look = (model.scheme(), model.glass());
         Self {
             ui: Ui::new(Size { w: 0.0, h: 0.0 }, 1.0, Motion::STANDARD),
             model,
@@ -359,6 +385,7 @@ impl<P: Model> Host<P> {
             toast_return: None,
             attached: false,
             maximized: false,
+            look,
             no_file_dialog: false,
             pick_on: None,
         }
@@ -434,6 +461,16 @@ impl<P: Model> Host<P> {
         self.restyle()
     }
 
+    /// The model's theme or glass, if either changed since the materials were made: the materials
+    /// and theme made again for them.
+    fn model_look(&mut self) -> Option<Restyle> {
+        let look = (self.model.scheme(), self.model.glass());
+        (look != self.look).then(|| {
+            self.look = look;
+            self.restyle()
+        })
+    }
+
     /// The materials and the theme for the settings and presenter as they are. A new theme
     /// repaints everything.
     fn restyle(&mut self) -> Restyle {
@@ -441,12 +478,18 @@ impl<P: Model> Host<P> {
             return Restyle::default();
         };
         let was_glass = matches!(self.materials, Materials::Glass { .. });
-        self.materials = materials(&environment(&env, self.presenter), self.glass);
+        let (scheme, pref) = self.look;
+        // `--materials glass` or `solid` wins over the model's choice.
+        let pref = match (self.glass, pref) {
+            (GlassPref::Auto, Some(pref)) => pref,
+            (glass, _) => glass,
+        };
+        self.materials = materials(&environment(&env, self.presenter), pref);
         let glass = matches!(self.materials, Materials::Glass { .. });
         let theme = if glass {
-            theme_of(&env).glass()
+            theme_of(&env, scheme).glass()
         } else {
-            theme_of(&env)
+            theme_of(&env, scheme)
         };
         let new_theme = theme != self.theme;
         if new_theme {
@@ -474,6 +517,17 @@ impl<P: Model> Host<P> {
                 Backdrop::None
             });
         }
+    }
+
+    /// The user asked to close: if the model lets it, it hears the placement and the window
+    /// closes (`None`, nothing more to do); otherwise it stays open.
+    fn close_asked(&mut self, cx: &mut WindowCx<'_>) -> Option<bool> {
+        if !self.model.close_requested() {
+            return Some(true);
+        }
+        self.model.closing(cx.placement());
+        cx.close();
+        None
     }
 
     /// Dispatches `input` and updates the model with the messages it produced.
@@ -543,6 +597,10 @@ impl<P: Model> Host<P> {
         self.request_pick(cx);
         if let Some(cmd) = self.model.window_cmd() {
             cx.window_cmd(cmd);
+        }
+        // Settings › Appearance changed the theme or glass: restyled live, before the damage.
+        if let Some(restyle) = self.model_look() {
+            self.apply(restyle, cx);
         }
         self.sync_popup(cx);
         self.sync_toast(cx);
@@ -660,6 +718,11 @@ impl<P: Model> Host<P> {
                 self.model.volumes_changed();
                 true
             }
+            Event::History(back) => self
+                .model
+                .history(back)
+                .map(|m| self.model.update(m))
+                .is_some(),
             Event::PointerMove(p) => self.input(Input::PointerMove(at(p))),
             Event::PointerDown {
                 at: p,
@@ -727,11 +790,7 @@ impl<P: Model> Host<P> {
                 true
             }
             // The model may keep the window open, to ask first (TD-0009 A5.5: a running job).
-            Event::Close if self.model.close_requested() => {
-                cx.close();
-                return None;
-            }
-            Event::Close => true,
+            Event::Close => return self.close_asked(cx),
         };
         Some(used)
     }
@@ -948,8 +1007,9 @@ const fn environment(env: &gui::env::Env, presenter: Presenter) -> Environment {
     }
 }
 
-/// High contrast's system colors, else the app mode's scheme (TD-0009 §4.4).
-const fn theme_of(env: &gui::env::Env) -> Theme {
+/// High contrast's system colors, else the model's light or dark if it chose one (Settings ›
+/// Appearance, TD-0009 A5.4), else the app mode's scheme (TD-0009 §4.4).
+const fn theme_of(env: &gui::env::Env, scheme: Option<Scheme>) -> Theme {
     if env.high_contrast {
         let c = env.colors;
         Theme::high_contrast(SysColors {
@@ -962,10 +1022,13 @@ const fn theme_of(env: &gui::env::Env) -> Theme {
             btn_face: Color::hex(c.btn_face),
             btn_text: Color::hex(c.btn_text),
         })
-    } else if env.dark {
-        Theme::DARK
     } else {
-        Theme::LIGHT
+        match scheme {
+            Some(Scheme::Dark) => Theme::DARK,
+            Some(Scheme::Light) => Theme::LIGHT,
+            _ if env.dark => Theme::DARK,
+            _ => Theme::LIGHT,
+        }
     }
 }
 
@@ -1075,6 +1138,102 @@ mod tests {
                 Msg::Pressed => self.presses += 1,
             }
         }
+    }
+
+    /// A model with Settings › Appearance's two choices.
+    #[derive(Default)]
+    struct Looker {
+        scheme: Option<Scheme>,
+        glass: Option<GlassPref>,
+    }
+
+    impl Model for Looker {
+        type Msg = Msg;
+
+        fn view(&self, cx: &mut Cx<'_, Msg>) {
+            cx.add(Element::button(Key::name("b"), "b", Msg::Pressed));
+        }
+
+        fn update(&mut self, _: Msg) {}
+
+        fn scheme(&self) -> Option<Scheme> {
+            self.scheme
+        }
+
+        fn glass(&self) -> Option<GlassPref> {
+            self.glass
+        }
+    }
+
+    /// TD-0009 A5.4 (slice 5c): the model's theme wins over the app mode from the first frame and
+    /// changes live; high contrast wins over it. Its glass Off goes solid live and Auto comes
+    /// back; `--materials glass` wins over Off.
+    #[test]
+    fn the_models_theme_and_glass_apply_live_under_high_contrast_and_materials() {
+        let looker = Looker {
+            scheme: Some(Scheme::Dark),
+            glass: None,
+        };
+        let mut host = Host::new(looker, Box::new(FakeText), GlassPref::Auto);
+        host.ui.set_viewport(Size { w: 200.0, h: 100.0 });
+        let env = gui::env::Env {
+            build: 26_100,
+            transparency: true,
+            animations: true,
+            ..gui::env::Env::default()
+        };
+        host.set_env(env);
+        assert_eq!(
+            *host.theme(),
+            Theme::DARK,
+            "the model's dark over Windows' light"
+        );
+        assert_eq!(host.model_look(), None, "nothing changed");
+        host.model.scheme = Some(Scheme::Light);
+        assert!(host.model_look().is_some_and(|r| r.theme));
+        assert_eq!(*host.theme(), Theme::LIGHT);
+        host.model.scheme = None;
+        host.model_look();
+        let dark_mode = gui::env::Env { dark: true, ..env };
+        host.set_env(dark_mode);
+        assert_eq!(*host.theme(), Theme::DARK, "None follows the app mode");
+        host.model.scheme = Some(Scheme::Light);
+        host.set_env(gui::env::Env {
+            high_contrast: true,
+            ..dark_mode
+        });
+        host.model_look();
+        assert_eq!(host.theme().scheme(), Scheme::HighContrast);
+
+        // Glass: a composed window on hardware.
+        let hardware = Presenter {
+            composed: true,
+            hardware: true,
+            device_lost: false,
+        };
+        let mut host = Host::new(Looker::default(), Box::new(FakeText), GlassPref::Auto);
+        host.set_presenter(hardware);
+        host.set_env(env);
+        assert!(matches!(host.materials(), Materials::Glass { .. }));
+        host.model.glass = Some(GlassPref::Off);
+        assert_eq!(
+            host.model_look(),
+            Some(Restyle {
+                theme: true,
+                glass: Some(false),
+            })
+        );
+        assert_eq!(host.materials(), Materials::Solid(SolidReason::UserChoice));
+        host.model.glass = Some(GlassPref::Auto);
+        assert!(host.model_look().is_some_and(|r| r.glass == Some(true)));
+        let looker = Looker {
+            scheme: None,
+            glass: Some(GlassPref::Off),
+        };
+        let mut forced = Host::new(looker, Box::new(FakeText), GlassPref::Force);
+        forced.set_presenter(hardware);
+        forced.set_env(env);
+        assert!(matches!(forced.materials(), Materials::Glass { .. }));
     }
 
     #[derive(Clone, Debug, PartialEq)]
@@ -1407,6 +1566,7 @@ mod tests {
             min_size: (100, 100),
             compose: Compose::Never,
             custom_frame: false,
+            placement: None,
         };
         // Its first event (before the window returns) frames, and the frame hands the pick over.
         let window = Window::new(&options, Box::new(host)).expect("a window");

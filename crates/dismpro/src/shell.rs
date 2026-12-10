@@ -10,20 +10,26 @@ use std::fmt::Display;
 
 use dpro_app::{
     Rev,
-    app::{App, Effect, FrameCmd, Msg, TargetMsg},
-    engine::{EngineEvent, TargetRow},
-    targets::PillState,
+    app::{App, Effect, FrameCmd, Msg, PaletteMsg, Route, TargetMsg},
+    command::{self, Accel, AccelKey, EntryRef},
+    engine::{EngineEvent, TargetKey, TargetRow},
+    palette::{PaletteEntry, PaletteVm},
+    picker::{FsLister, ListError, Lister},
+    prefs::{Glass, Placement, ThemePref},
+    sheet::{PickerMsg, PickerSheet, SheetError},
+    targets::{PillState, TargetsVm},
 };
 use dpro_cli_fmt::messages::Messages;
 use dpro_core::target::Target;
 use dpro_ui::{
-    Cx, Key, Popup, PopupKind,
+    Cx, Key, KeyCode, KeyEvent, Popup, PopupKind, Scheme,
+    materials::GlassPref,
     platform::{Model, Waker},
-    views::shell::{self as shell_view, Part, ShellText, view},
+    views::shell::{self as shell_view, PaletteText, Part, PickerText, ShellText, view},
 };
 use dpro_win::gui::{
-    NcHit, WindowCmd,
-    file_dialog::{Pick, PickMode, Picked},
+    NcHit, WindowCmd, WindowPlacement,
+    file_dialog::{self, Pick, PickMode, Picked},
     probe,
 };
 
@@ -61,6 +67,8 @@ pub(crate) struct Shell {
     pick_title: String,
     /// The active target's folder, kept for `shell-target-gone` once its row is gone.
     last_path: String,
+    /// The in-app picker's lister, once the window's waker came.
+    lister: Option<FsLister>,
 }
 
 impl Shell {
@@ -79,6 +87,7 @@ impl Shell {
             pick_folder: false,
             pick_title: String::new(),
             last_path: String::new(),
+            lister: None,
         };
         shell.app.start(&mut shell.fx);
         shell.effects();
@@ -101,12 +110,65 @@ impl Shell {
                 Effect::TargetShown => probe::target_shown(),
                 Effect::Frame(cmd) => self.frame_cmd = Some(cmd),
                 Effect::PickFolder => self.pick_folder = true,
+                Effect::List(request) => {
+                    if let Some(lister) = &mut self.lister {
+                        lister.start(request);
+                    }
+                }
             }
         }
     }
 
+    /// The palette just opened: each entry's label, detail and keys, and the entries folded for
+    /// ranking. Recent commands carry their place in the recent list.
+    fn palette_entries(&mut self) {
+        let m = &self.strings;
+        let app = &self.app;
+        let rows = &mut self.text.palette.rows;
+        rows.clear();
+        let mut entries = Vec::with_capacity(app.palette.refs.len());
+        for r in &app.palette.refs {
+            let (label, keywords, detail, accel, recent) = match *r {
+                EntryRef::Command(id) => {
+                    let Some(c) = command::get(id.0) else {
+                        continue;
+                    };
+                    let recent = app.prefs.recent.iter().position(|r| r == id.0);
+                    (
+                        m.text(c.label),
+                        m.text(c.keywords),
+                        String::new(),
+                        c.accel.map(|a| accel_text(m, a)).unwrap_or_default(),
+                        recent.and_then(|p| u8::try_from(p).ok()),
+                    )
+                }
+                EntryRef::Page(route) => {
+                    let page = m.text(nav_id(route));
+                    let label = m.get("shell-palette-go", &[("page", &page)]);
+                    (label, page, String::new(), String::new(), None)
+                }
+                EntryRef::Target(key) => {
+                    let Some(row) = app.targets.rows.iter().find(|row| row.key == key) else {
+                        continue;
+                    };
+                    let kind = m.text(kind_id(row, app.targets.winpe));
+                    let path = folder(&row.target);
+                    let label = m.get("shell-palette-switch-target", &[("target", &kind)]);
+                    (label, path.clone(), path, String::new(), None)
+                }
+            };
+            entries.push(PaletteEntry::new(&label, &keywords, recent));
+            rows.push((label, detail, accel));
+        }
+        self.app.palette.set_entries(entries);
+        self.app.rev.bump();
+    }
+
     /// Formats what the view shows, when the app changed.
     fn refresh_text(&mut self) {
+        if self.app.palette.needs_entries() {
+            self.palette_entries();
+        }
         if self.text_rev == Some(self.app.rev) {
             return;
         }
@@ -117,25 +179,51 @@ impl Shell {
         if let Some(row) = active {
             self.last_path = folder(&row.target);
         }
+        picker_text(m, &self.app.sheet, &mut self.text.picker);
         let t = &mut self.text;
         t.title = m.text("shell-title");
-        t.page_title = m.text("shell-nav-overview");
+        t.nav = [
+            m.text("shell-nav-overview"),
+            m.text("shell-nav-activity"),
+            m.text("shell-nav-settings"),
+        ];
+        let [overview, activity, settings] = &t.nav;
+        t.page_title.clone_from(match self.app.route {
+            Route::Overview => overview,
+            Route::Activity => activity,
+            Route::Settings => settings,
+        });
+        t.rail = m.text("shell-nav-pages");
+        t.rail_toggle = m.text(if self.app.rail_collapsed() {
+            "shell-rail-show"
+        } else {
+            "shell-rail-hide"
+        });
+        t.activity_empty = m.text("shell-activity-empty");
+        t.appearance = m.text("shell-settings-appearance");
+        t.theme = m.text("shell-settings-theme");
+        t.themes = [
+            m.text("shell-settings-theme-system"),
+            m.text("shell-settings-theme-light"),
+            m.text("shell-settings-theme-dark"),
+        ];
+        t.glass = m.text("shell-settings-glass");
+        t.title_bar_region = m.text("shell-landmark-title-bar");
         t.caption = [
             m.text("shell-caption-minimize"),
             m.text("shell-caption-maximize"),
             m.text("shell-caption-restore"),
             m.text("shell-caption-close"),
         ];
+        t.search = m.text("shell-search-placeholder");
+        t.search_keys = command::get(command::PALETTE.0)
+            .and_then(|c| c.accel)
+            .map(|a| accel_text(m, a))
+            .unwrap_or_default();
         t.refresh = m.text("shell-target-refresh");
         t.choose_folder = m.text("shell-target-choose-folder");
         self.pick_title = m.text("ui-picker-folder-title");
-        t.switcher.clear();
-        for row in &targets.rows {
-            let kind = m.text(kind_id(row, targets.winpe));
-            let path = folder(&row.target);
-            let args: [(&str, &dyn Display); 2] = [("kind", &kind), ("path", &path)];
-            t.switcher.push((row.key, m.get("shell-target-row", &args)));
-        }
+        switcher_lines(m, targets, &mut t.switcher);
         t.pill_detail.clear();
         t.facts.clear();
         match (targets.state, active) {
@@ -177,7 +265,106 @@ impl Shell {
         } else {
             String::new()
         };
+        palette_text(m, &self.app.palette, &mut t.palette);
     }
+}
+
+/// The palette's own strings, and its status while nothing matches the query.
+fn palette_text(m: &Messages, p: &PaletteVm, pt: &mut PaletteText) {
+    pt.name = m.text("ui-palette-name");
+    pt.field = m.text("ui-palette-field");
+    pt.placeholder = m.text("ui-palette-placeholder");
+    pt.results = m.text("ui-palette-results");
+    pt.esc = m.text("shell-key-esc");
+    pt.hints = [
+        m.text("ui-palette-hint-move"),
+        m.text("ui-palette-hint-open"),
+        m.text("ui-palette-hint-close"),
+    ];
+    pt.status = if p.open && !p.query.is_empty() && p.ranked.is_empty() {
+        m.get("ui-palette-none", &[("query", &p.query)])
+    } else {
+        String::new()
+    };
+}
+
+/// The switcher's line for each target: its kind, edition, version and folder once its facts
+/// came (`shell-target-item`), else its kind and folder (`shell-target-row`).
+fn switcher_lines(m: &Messages, targets: &TargetsVm, out: &mut Vec<(TargetKey, String)>) {
+    out.clear();
+    for row in &targets.rows {
+        let kind = m.text(kind_id(row, targets.winpe));
+        let path = folder(&row.target);
+        let line = match &row.facts {
+            Some(facts) if !facts.edition.is_empty() => {
+                let version = version(facts.build);
+                let args: [(&str, &dyn Display); 4] = [
+                    ("kind", &kind),
+                    ("edition", &facts.edition),
+                    ("version", &version),
+                    ("path", &path),
+                ];
+                m.get("shell-target-item", &args)
+            }
+            // Until its facts come (or without an edition): the kind and the folder.
+            _ => {
+                let args: [(&str, &dyn Display); 2] = [("kind", &kind), ("path", &path)];
+                m.get("shell-target-row", &args)
+            }
+        };
+        out.push((row.key, line));
+    }
+}
+
+/// A page's name.
+const fn nav_id(route: Route) -> &'static str {
+    match route {
+        Route::Overview => "shell-nav-overview",
+        Route::Activity => "shell-nav-activity",
+        Route::Settings => "shell-nav-settings",
+    }
+}
+
+/// An accelerator as the palette shows it: "Ctrl+K", "Alt+Left", "F5".
+fn accel_text(m: &Messages, a: Accel) -> String {
+    let mut parts = Vec::with_capacity(4);
+    for (on, id) in [
+        (a.ctrl, "shell-key-ctrl"),
+        (a.alt, "shell-key-alt"),
+        (a.shift, "shell-key-shift"),
+    ] {
+        if on {
+            parts.push(m.text(id));
+        }
+    }
+    parts.push(match a.key {
+        AccelKey::Letter(b) => char::from(b).to_string(),
+        AccelKey::Left => m.text("shell-key-left"),
+        AccelKey::Right => m.text("shell-key-right"),
+        AccelKey::F5 => "F5".to_owned(),
+    });
+    parts.join("+")
+}
+
+/// The accelerator `key` is, if it can be one: a letter, Left, Right or F5, with Ctrl, Alt or
+/// Shift. Keys with the Windows key are the system's.
+fn accel_of(key: KeyEvent) -> Option<Accel> {
+    if key.mods.win {
+        return None;
+    }
+    let k = match key.key {
+        KeyCode::Left => AccelKey::Left,
+        KeyCode::Right => AccelKey::Right,
+        KeyCode::Other(0x74) => AccelKey::F5,
+        KeyCode::Other(vk @ 0x41..=0x5A) => AccelKey::Letter(u8::try_from(vk).ok()?),
+        _ => return None,
+    };
+    Some(Accel {
+        ctrl: key.mods.ctrl,
+        alt: key.mods.alt,
+        shift: key.mods.shift,
+        key: k,
+    })
 }
 
 /// The kind's message: in `WinPE` the running system is `shell-target-winpe`.
@@ -200,12 +387,55 @@ fn folder(target: &Target) -> String {
     dpro_app::display::display_text(&path.to_string_lossy()).into_owned()
 }
 
-/// The folder dialog's answer: a folder to look in, or nothing (cancelled, or no dialog).
+/// The folder dialog's answer: a folder to look in, nothing (cancelled), or the in-app picker
+/// where there's no dialog (`WinPE`) or it failed (A3.8).
 fn folder_picked(picked: Picked) -> Msg {
     match picked {
         Ok(Some(path)) => Msg::Target(TargetMsg::Folder(path.to_string_lossy().into_owned())),
-        Ok(None) | Err(_) => Msg::Target(TargetMsg::Close),
+        Ok(None) => Msg::Target(TargetMsg::Close),
+        Err(_) => Msg::Picker(PickerMsg::Open(file_dialog::drives())),
     }
+}
+
+/// The in-app picker's strings, its error's and its drives' lines.
+fn picker_text(m: &Messages, sheet: &PickerSheet, t: &mut PickerText) {
+    t.title = m.text("ui-picker-folder-title");
+    t.close = m.text("ui-drawer-close");
+    t.cancel = m.text("ui-drawer-cancel");
+    t.path = m.text("ui-picker-path");
+    t.up = m.text("ui-picker-up");
+    t.drives = m.text("ui-picker-drives");
+    t.select = m.text("ui-picker-select-folder");
+    t.region = m.text("shell-landmark-sheet");
+    t.loading = m.text("ui-loading");
+    t.empty = m.text("ui-picker-empty-folders");
+    t.details = m.text("ui-error-details");
+    t.copy = m.text("ui-error-copy");
+    t.columns = [
+        m.text("ui-picker-name-column"),
+        m.text("ui-picker-modified-column"),
+    ];
+    t.error = match sheet.error() {
+        None => String::new(),
+        Some(e) => {
+            let id = match e {
+                SheetError::Refused => "ui-picker-refused",
+                SheetError::Listing(ListError::NotFound) => "ui-picker-not-found",
+                SheetError::Listing(ListError::NotFolder) => "ui-picker-not-folder",
+                SheetError::Listing(ListError::Denied) => "ui-picker-denied",
+                SheetError::Listing(ListError::Failed(_)) => "ui-picker-failed",
+            };
+            let path = sheet.folder.path();
+            m.get(id, &[("path", &path as &dyn Display)])
+        }
+    };
+    t.drive_lines.clear();
+    t.drive_lines.extend(
+        sheet
+            .drives
+            .iter()
+            .map(|d| dpro_app::display::display_text(&d.to_string_lossy()).into_owned()),
+    );
 }
 
 /// `10.0.26100.2033`.
@@ -232,6 +462,10 @@ impl Model for Shell {
     /// The bridge's events wake the window from now on; one wake goes out at once for what
     /// arrived before the window existed.
     fn attach(&mut self, waker: Waker) {
+        let for_lister = waker.clone();
+        self.lister = Some(FsLister::new(Box::new(move || {
+            for_lister.wake();
+        })));
         self.bridge.outbox.attach(move || waker.wake());
     }
 
@@ -242,21 +476,60 @@ impl Model for Shell {
         for event in self.events.drain(..) {
             self.app.update(Msg::Engine(event), &mut self.fx);
         }
+        while let Some(batch) = self.lister.as_mut().and_then(Lister::poll) {
+            self.app
+                .update(Msg::Picker(PickerMsg::Listed(batch)), &mut self.fx);
+        }
         self.effects();
         self.refresh_text();
         None
     }
 
-    /// The switcher, under the pill.
+    /// The palette, the picker's drive list, or the switcher under the pill.
     fn popup(&self) -> Option<Popup<Msg>> {
-        self.app.switcher.then_some(Popup {
-            kind: PopupKind::Menu,
-            on_close: Msg::Target(TargetMsg::Close),
-        })
+        if self.app.sheet.open {
+            self.app.sheet.drives_open.then_some(Popup {
+                kind: PopupKind::Menu,
+                on_close: Msg::Picker(PickerMsg::Drives),
+            })
+        } else if self.app.palette.open {
+            Some(Popup {
+                kind: PopupKind::Palette,
+                on_close: Msg::Palette(PaletteMsg::Close),
+            })
+        } else {
+            self.app.switcher.then_some(Popup {
+                kind: PopupKind::Menu,
+                on_close: Msg::Target(TargetMsg::Close),
+            })
+        }
     }
 
     fn popup_view(&self, cx: &mut Cx<'_, Msg>) {
-        shell_view::switcher(&self.app, &self.text, cx);
+        if self.app.sheet.open {
+            shell_view::drive_list(&self.app, &self.text, cx);
+        } else if self.app.palette.open {
+            shell_view::palette(&self.app, &self.text, cx);
+        } else {
+            shell_view::switcher(&self.app, &self.text, cx);
+        }
+    }
+
+    /// The registry's accelerators (Ctrl+K, Alt+Left and Alt+Right, F5), while available.
+    fn accelerator(&self, key: KeyEvent) -> Option<Msg> {
+        command::for_accel(&self.app, accel_of(key)?).map(Msg::Command)
+    }
+
+    /// The mouse's back and forward buttons: Back and Forward, while there's somewhere to go.
+    fn history(&self, back: bool) -> Option<Msg> {
+        let id = if back {
+            command::BACK
+        } else {
+            command::FORWARD
+        };
+        command::get(id.0)
+            .filter(|c| command::holds(c.when, &self.app))
+            .map(|_| Msg::Command(id))
     }
 
     fn frame_part(&self, key: Key) -> Option<NcHit> {
@@ -285,8 +558,38 @@ impl Model for Shell {
         self.update(Msg::Target(TargetMsg::Refresh));
     }
 
-    /// Choose a folder…'s system dialog. Without one (`WinPE`) nothing opens yet: the in-app
-    /// picker joins in slice 5c, and `--target` names a folder meanwhile.
+    /// The window closes: its placement is saved, so it opens there next time.
+    fn closing(&mut self, p: WindowPlacement) {
+        let placement = Placement {
+            normal: p.normal,
+            maximized: p.maximized,
+            dpi: p.dpi,
+        };
+        if self.app.prefs.placement != Some(placement) {
+            self.app.prefs.placement = Some(placement);
+            state::save(&self.app.prefs).ok();
+        }
+    }
+
+    /// Settings › Appearance's theme.
+    fn scheme(&self) -> Option<Scheme> {
+        match self.app.prefs.theme {
+            ThemePref::System => None,
+            ThemePref::Light => Some(Scheme::Light),
+            ThemePref::Dark => Some(Scheme::Dark),
+        }
+    }
+
+    /// Settings › Appearance's glass.
+    fn glass(&self) -> Option<GlassPref> {
+        Some(match self.app.prefs.glass {
+            Glass::Auto => GlassPref::Auto,
+            Glass::Off => GlassPref::Off,
+        })
+    }
+
+    /// Choose a folder…'s system dialog. Without one (`WinPE`) its answer opens the in-app picker
+    /// ([`folder_picked`]).
     fn picks(&mut self, mut f: impl FnMut(&Pick<'_>, fn(Picked) -> Msg)) {
         if std::mem::take(&mut self.pick_folder) {
             let pick = Pick {

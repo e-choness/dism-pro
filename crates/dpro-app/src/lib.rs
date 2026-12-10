@@ -9,12 +9,14 @@
 pub mod announce;
 pub mod app;
 pub mod badges;
+pub mod command;
 pub mod display;
 pub mod engine;
 mod fold;
 pub mod palette;
 pub mod picker;
 pub mod prefs;
+pub mod sheet;
 pub mod table;
 pub mod targets;
 

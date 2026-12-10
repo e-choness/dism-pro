@@ -315,20 +315,7 @@ impl<M> Ui<M> {
         );
 
         // Pass 1: the natural sizes of children that don't grow, and the totals.
-        let (mut used, mut grow, mut len) = (0.0f32, 0.0f32, 0usize);
-        let mut c = first;
-        while c != NIL {
-            let g = self.nodes[c as usize].style.grow.max(0.0);
-            if g > 0.0 {
-                grow += g;
-                self.nodes[c as usize].main = 0.0;
-            } else {
-                used += self.child_main(c, s.axis, s.align, inner, across, text);
-            }
-            len += 1;
-            c = self.nodes[c as usize].next;
-        }
-        used += s.gap * count(len.saturating_sub(1));
+        let (used, grow, len) = self.natural_pass(first, s, inner, inner_main, across, text);
         let mut free = (inner_main - used).max(0.0);
 
         // Growing children share the free space; what their max sizes leave is placed by `justify`.
@@ -477,7 +464,7 @@ impl<M> Ui<M> {
                 };
                 let natural = self.child_height(c, inner.w, text);
                 let cross =
-                    if s.align == Align::Stretch && cs.height == Dim::Auto && self.stretches(c) {
+                    if s.align == Align::Stretch && cs.height.is_content() && self.stretches(c) {
                         clamp(high, cs.min.h, cs.max.h)
                     } else {
                         natural
@@ -613,6 +600,70 @@ impl<M> Ui<M> {
 
     /// The natural size along the parent's axis of a child that doesn't grow, kept in `main`
     /// for pass 2.
+    /// Pass 1 of [`arrange_children`](Self::arrange_children): the natural sizes of the children
+    /// that don't grow, then what they and the gaps use, the growing children's total `grow`,
+    /// and the count. In a row whose children overflow `inner_main` (the growing ones at their
+    /// `min.w`), the [`Shrink`](crate::Dim::Shrink) children give way first.
+    fn natural_pass(
+        &mut self,
+        first: u32,
+        s: Style,
+        inner: Rect,
+        inner_main: f32,
+        across: bool,
+        text: &mut dyn TextSystem,
+    ) -> (f32, f32, usize) {
+        let (mut used, mut grow, mut len) = (0.0f32, 0.0f32, 0usize);
+        let mut mins = 0.0f32;
+        let mut c = first;
+        while c != NIL {
+            let g = self.nodes[c as usize].style.grow.max(0.0);
+            if g > 0.0 {
+                grow += g;
+                mins += self.nodes[c as usize].style.min.w;
+                self.nodes[c as usize].main = 0.0;
+            } else {
+                used += self.child_main(c, s.axis, s.align, inner, across, text);
+            }
+            len += 1;
+            c = self.nodes[c as usize].next;
+        }
+        used += s.gap * count(len.saturating_sub(1));
+        let over = used + mins - inner_main;
+        if s.axis == Axis::Row && over > 0.0 {
+            used -= self.shrink_children(first, over);
+        }
+        (used, grow, len)
+    }
+
+    /// A row overflowing by `over`: its [`Shrink`](crate::Dim::Shrink) children give it up, each
+    /// by its share of how far they are over their minimums, down to them. Returns what they gave.
+    fn shrink_children(&mut self, first: u32, over: f32) -> f32 {
+        let mut slack = 0.0f32;
+        let mut c = first;
+        while c != NIL {
+            let n = &self.nodes[c as usize];
+            if n.style.grow <= 0.0 && n.style.width == Dim::Shrink {
+                slack += (n.main - n.style.min.w).max(0.0);
+            }
+            c = n.next;
+        }
+        if slack <= 0.0 {
+            return 0.0;
+        }
+        let over = over.min(slack);
+        let mut c = first;
+        while c != NIL {
+            let n = &mut self.nodes[c as usize];
+            if n.style.grow <= 0.0 && n.style.width == Dim::Shrink {
+                let give = (n.main - n.style.min.w).max(0.0) * over / slack;
+                n.main -= give;
+            }
+            c = n.next;
+        }
+        over
+    }
+
     fn child_main(
         &mut self,
         c: u32,
@@ -655,7 +706,7 @@ impl<M> Ui<M> {
             Axis::Row if across => self.natural_cross(c, axis, align, main, inner_cross, text),
             Axis::Row => {
                 let s = self.nodes[c as usize].style;
-                if align == Align::Stretch && s.height == Dim::Auto && self.stretches(c) {
+                if align == Align::Stretch && s.height.is_content() && self.stretches(c) {
                     clamp(inner_cross, s.min.h, s.max.h)
                 } else {
                     self.measure(c, main, text).h.min(inner_cross.max(s.min.h))
@@ -678,7 +729,7 @@ impl<M> Ui<M> {
             return self.natural_cross(c, Axis::Column, align, f32::INFINITY, inner_w, text);
         }
         let s = self.nodes[c as usize].style;
-        if align == Align::Stretch && s.width == Dim::Auto && self.stretches(c) {
+        if align == Align::Stretch && s.width.is_content() && self.stretches(c) {
             clamp(inner_w, s.min.w, s.max.w)
         } else {
             self.measure(c, inner_w, text).w.min(inner_w.max(s.min.w))
@@ -701,8 +752,8 @@ impl<M> Ui<M> {
         let s = self.nodes[c as usize].style;
         let measured = self.measure(c, main, text);
         let (natural, auto) = match axis {
-            Axis::Row => (measured.h, s.height == Dim::Auto),
-            Axis::Column => (measured.w, s.width == Dim::Auto),
+            Axis::Row => (measured.h, s.height.is_content()),
+            Axis::Column => (measured.w, s.width.is_content()),
         };
         if align == Align::Stretch && auto && self.stretches(c) {
             natural.max(inner_cross)
@@ -744,7 +795,7 @@ struct Line {
 
 fn fixed(d: Dim) -> Option<f32> {
     match d {
-        Dim::Auto => None,
+        Dim::Auto | Dim::Shrink => None,
         Dim::Fixed(v) => Some(v),
     }
 }

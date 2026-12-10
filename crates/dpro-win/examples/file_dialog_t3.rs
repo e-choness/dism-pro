@@ -280,6 +280,7 @@ mod probe {
             min_size: (320, 240),
             compose: Compose::Never,
             custom_frame: false,
+            placement: None,
         };
         let Ok(window) = Window::new(&options, Box::new(probe)) else {
             return ExitCode::FAILURE;

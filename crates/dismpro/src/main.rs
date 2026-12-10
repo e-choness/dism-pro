@@ -44,13 +44,13 @@ fn main() -> ExitCode {
 mod win {
     use std::process::ExitCode;
 
-    use dpro_app::{app::App, engine::EngineEvent, prefs::Glass};
+    use dpro_app::{app::App, engine::EngineEvent};
     use dpro_ui::{
         materials::GlassPref,
         platform::{self, DirectWrite, Host},
     };
     use dpro_win::gui::{
-        self, Compose, WindowOptions,
+        self, Compose, WindowOptions, WindowPlacement,
         probe::{self, ForceMaterials},
     };
 
@@ -74,8 +74,8 @@ mod win {
         };
         probe::arm(&probe_args);
         let strings = shell::catalog();
-        // No command ids before slice 5c's registry: recent commands are dropped.
-        let prefs = state::load(|_| false);
+        // Recent commands this build doesn't have are dropped.
+        let prefs = state::load(|id| dpro_app::command::get(id).is_some());
         let (requested, invalid) = match args.target() {
             Some(Ok(spec)) => (Some(spec), None),
             Some(Err(text)) => (None, Some(text)),
@@ -97,7 +97,7 @@ mod win {
             return ExitCode::FAILURE;
         };
         let glass = match probe_args.materials {
-            ForceMaterials::Auto if prefs.glass == Glass::Off => GlassPref::Off,
+            // Settings › Appearance's glass is the model's (`Model::glass`), applied live.
             ForceMaterials::Auto => GlassPref::Auto,
             ForceMaterials::Solid => GlassPref::Off,
             ForceMaterials::Glass => GlassPref::Force,
@@ -111,6 +111,15 @@ mod win {
             // `platform::run` decides.
             compose: Compose::Never,
             custom_frame: true,
+            // Where it was closed, unless `--size` (G1) asks for a size.
+            placement: prefs
+                .placement
+                .filter(|_| probe_args.size.is_none())
+                .map(|p| WindowPlacement {
+                    normal: p.normal,
+                    maximized: p.maximized,
+                    dpi: p.dpi,
+                }),
         };
         let model = Shell::new(App::new(prefs, winpe), bridge, strings);
         match platform::run(&options, Host::new(model, Box::new(text), glass)) {

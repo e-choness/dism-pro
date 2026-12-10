@@ -141,6 +141,10 @@ pub enum Group {
     /// A [toolbar](Element::toolbar) (addition 8): one Tab stop; Left and Right move focus through
     /// its items without wrapping, and Home and End go to its ends. A client sees a toolbar.
     Toolbar,
+    /// A custom title bar's caption buttons (TD-0009 A5.4): Tab skips them, as it does Windows'
+    /// own title bars, whose keyboard path is Alt+Space and Alt+F4. A click and UI Automation's
+    /// Invoke work as on any button. A client sees the buttons alone, in the title bar.
+    Caption,
 }
 
 /// How a node is painted, in theme tokens only (doc 05 §4). Changing it repaints the node; it never
@@ -897,6 +901,19 @@ impl<M> Element<'_, M> {
     pub fn toolbar(key: Key) -> Self {
         Self {
             extra: Extra::Group(Group::Toolbar),
+            style: Style {
+                axis: Axis::Row,
+                ..Style::default()
+            },
+            ..Self::stack(key)
+        }
+    }
+
+    /// A custom title bar's caption buttons, in a row, which Tab skips ([`Group::Caption`]).
+    #[must_use]
+    pub fn caption_buttons(key: Key) -> Self {
+        Self {
+            extra: Extra::Group(Group::Caption),
             style: Style {
                 axis: Axis::Row,
                 ..Style::default()
