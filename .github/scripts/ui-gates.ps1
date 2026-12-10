@@ -3135,6 +3135,7 @@ if (-not $ok) { $failed++ }
 $lines = @("dismpro.exe's shell at $Size (gates)")
 $checks = [ordered]@{}
 $stateFile = Join-Path $env:ProgramData 'DismPro\ui\state.v1'
+$opName = 'Enable Windows features' # op-features-enable, the job T3's smoke runs
 $journals = @(Get-ChildItem (Join-Path $env:ProgramData 'DismPro\journal') -Filter '*.dpj' -ErrorAction SilentlyContinue)
 $p = $null
 $hwnd = [IntPtr]::Zero
@@ -3159,8 +3160,10 @@ try {
         $seen += "$($f.Current.ControlType.ProgrammaticName -replace 'ControlType\.', '') '$($f.Current.Name)'"
     }
     $lines += "F6: $($seen -join ' -> ')"
-    $checks['F6 moves the focus at each press'] = ($seen[0] -ne $seen[1]) -and ($seen[1] -ne $seen[2])
-    $checks['F6 comes back round to the first region'] = $seen[3] -eq $seen[0]
+    $checks['F6 moves the focus at each press'] = ($seen[0] -ne $seen[1]) -and ($seen[1] -ne $seen[2]) -and ($seen[2] -ne $seen[3])
+    # The regions with a stop: the title bar, the rail, and the page when it has one. F6 comes
+    # back round to the first within four presses.
+    $checks['F6 comes back round to the first region'] = @($seen[1..3]) -contains $seen[0]
     # The palette: Ctrl+K, a query, Enter.
     [void][TextGateWin32]::Chord([uint16[]] @(0x11), 0x4B)
     $checks['Ctrl+K focuses the palette field'] = Wait-Until { Test-Focused $types::Edit 'Search commands' } 2000
@@ -3173,7 +3176,8 @@ try {
     # The switcher: the pill opens a menu whose first item is the online target.
     $pill = Find-Elements $root $types::Button $null | Where-Object { $_.Current.Name -like 'This PC*' } | Select-Object -First 1
     if ($pill) {
-        (Get-Pattern $pill ([Windows.Automation.InvokePattern]::Pattern)).Invoke()
+        # The pill is a menu button: UIA expands it (ExpandCollapse, as A4.5 gives one).
+        (Get-Pattern $pill ([Windows.Automation.ExpandCollapsePattern]::Pattern)).Expand()
         $menu = $null
         $null = Wait-Until { $script:menu = Get-Shown $hwnd | Select-Object -First 1; $null -ne $script:menu } 2000
         $items = if ($menu) { @(Find-Elements ($ae::FromHandle($menu)) $types::MenuItem $null) } else { @() }
@@ -3186,7 +3190,9 @@ try {
     }
     # History: the job T3's smoke ran, when it left a journal here.
     if ($journals.Count -gt 0) {
-        $listed = Wait-Until { $null -ne (Find-First $root $types::DataItem 'Enable Windows features') } 5000
+        # A row or its first cell, whichever names it: any element named for the operation.
+        $named = [Windows.Automation.PropertyCondition]::new($ae::NameProperty, $opName)
+        $listed = Wait-Until { $null -ne $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $named) } 5000
         $lines += "journals on C:: $($journals.Count)"
         $checks['Activity lists the job T3''s smoke ran'] = $listed
     } else {
