@@ -1,7 +1,7 @@
 //! Plan preview text: the CLI equivalent of the Preview drawer (TD-0001 §4, TD-0002 §4).
 
 use dpro_core::{
-    plan::{ChangeKind, PlanDoc, Reversibility},
+    plan::{ChangeKind, PlanDoc, Reversibility, Subject},
     units::Bytes,
 };
 
@@ -11,44 +11,19 @@ use crate::{
     units::{format_bytes, format_utc},
 };
 
-/// Fluent id of what a change does, for the "Action" column.
+/// Fluent id of what a change does, for the "Action" column ([`ChangeKind::action_key`]).
 #[must_use]
-pub fn action_id(kind: &ChangeKind<String>) -> String {
-    match kind {
-        ChangeKind::FeatureState { enable: true, .. } => "change-feature_enable".to_owned(),
-        ChangeKind::FeatureState { enable: false, .. } => "change-feature_disable".to_owned(),
-        other => format!("change-{}", other.name()),
-    }
+pub fn action_id(kind: &ChangeKind<String>) -> &'static str {
+    kind.action_key()
 }
 
-/// The main object a change acts on, for the "Object" column.
+/// The main object a change acts on, for the "Object" column ([`ChangeKind::subject`]); a
+/// registry value shows as `key\value`.
 #[must_use]
 pub fn subject(kind: &ChangeKind<String>) -> String {
-    use ChangeKind as K;
-    match kind {
-        K::FileQuarantine { path, .. }
-        | K::FileDelete { path, .. }
-        | K::PendingQuarantine { path, .. }
-        | K::TaskState { path, .. }
-        | K::TaskDelete { path, .. }
-        | K::PackageAdd { path }
-        | K::FileRestore { path, .. } => path.clone(),
-        K::RegSet { key, value, .. } => format!(r"{key}\{value}"),
-        K::RegDelete { key, value } => value
-            .as_ref()
-            .map_or_else(|| key.clone(), |v| format!(r"{key}\{v}")),
-        K::ServiceStart { name, .. }
-        | K::ServiceDelete { name, .. }
-        | K::FeatureState { name, .. } => name.clone(),
-        K::StartupEntry { id, .. } => id.clone(),
-        K::FirewallRuleDelete { rule } => rule.clone(),
-        K::AppxRemove { full_name, .. } => full_name.clone(),
-        K::PackageRemove { identity } => identity.clone(),
-        K::DriverAdd { inf } => inf.clone(),
-        K::DriverRemove { published } => published.clone(),
-        K::MsiRegistrationDelete { product_code, .. } => product_code.clone(),
-        K::Native { api, .. } => api.clone(),
-        K::ExternalProgram { command, .. } => command.clone(),
+    match kind.subject() {
+        Subject::One(s) => s.clone(),
+        Subject::KeyValue(key, value) => format!(r"{key}\{value}"),
     }
 }
 
@@ -98,7 +73,7 @@ pub fn render_plan(plan: &PlanDoc, m: &Messages, width: usize) -> String {
             badge.push_str(&m.text("badge-reboot"));
         }
         table.push(vec![
-            m.text(&action_id(&c.kind)),
+            m.text(action_id(&c.kind)),
             subject(&c.kind),
             size,
             badge,
@@ -134,6 +109,7 @@ mod tests {
                 cancellable: true,
             },
             changes,
+            groups: Vec::new(),
             summary,
         }
     }

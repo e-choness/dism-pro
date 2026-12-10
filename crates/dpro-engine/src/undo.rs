@@ -106,6 +106,7 @@ pub fn undo_plan<E>(
             cancellable: false,
         },
         changes,
+        groups: Vec::new(),
         summary: PlanSummary::default(),
     };
     Ok((Plan::from_doc(doc)?, job))

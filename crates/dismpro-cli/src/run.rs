@@ -338,7 +338,15 @@ fn purge(cli: &Cli, m: &Messages) -> Result<ExitCode, CliError> {
 /// Asks for (or checks flags for) confirmation. `Some(code)`: stop with that exit code.
 fn confirm(g: &crate::args::Global, plan: &Plan, m: &Messages) -> Option<ExitCode> {
     let s = plan.summary();
-    match out::decide(Confirm::new(g), s.changes, s.irreversible, out::ask, m) {
+    let level = plan.required_confirmation();
+    match out::decide(
+        Confirm::new(g),
+        level,
+        s.changes,
+        s.irreversible,
+        out::ask,
+        m,
+    ) {
         Decision::Apply => None,
         Decision::Stop(ExitCode::ConfirmationRequired) => {
             eprintln!("{}", m.text("cli-confirmation-required"));

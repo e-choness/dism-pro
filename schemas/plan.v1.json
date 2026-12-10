@@ -89,6 +89,37 @@
         ]
       }
     },
+    "groups": {
+      "description": "Optional (TD-0009 A6.5): runs of consecutive changes the operation names as one unit. Ascending, disjoint, non-empty. Left out when empty.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "title_key": {
+            "type": "string"
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "start": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "len": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "title_key",
+          "start",
+          "len"
+        ]
+      }
+    },
     "summary": {
       "type": "object",
       "properties": {
