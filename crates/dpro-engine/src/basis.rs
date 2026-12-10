@@ -10,6 +10,7 @@
 use std::path::Path;
 
 use dpro_core::plan::{ChangeKind, OsBuild, Plan};
+pub use dpro_core::review::Drift;
 
 use crate::{identity, registry::RegistryView, servicing::Stamp};
 
@@ -22,22 +23,6 @@ pub struct Basis {
     /// Whether the plan goes through DISM (features, packages, drivers, health), so a servicing
     /// change makes it stale. Any plan is stale after another job on the target.
     servicing: bool,
-}
-
-/// How the target moved since a plan was made: why it's stale.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Drift {
-    /// The OS was updated: a new build, or a new revision of it.
-    OsBuild { then: OsBuild, now: OsBuild },
-    /// Servicing changed the target (CBS's pair or `Sessions.xml` moved): another tool or
-    /// Windows Update installed or removed something.
-    Servicing,
-    /// A DISM Pro job ran on the target, from this process or another (the agent broker).
-    OtherJob,
-    /// Files the plan touches changed (4.1 on, decision #10).
-    Files { changed: u32 },
-    /// The target can't be read any more: an image unmounted, a disk removed.
-    TargetGone,
 }
 
 impl Basis {

@@ -3,7 +3,7 @@
 
 use std::{borrow::Cow, path::PathBuf};
 
-use dpro_core::id::JobId;
+use crate::id::JobId;
 
 /// A request to plan one operation on a target. The target travels beside it (A5's `TargetKey`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,7 +176,7 @@ mod tests {
                 allow_boot_critical: true,
             },
             OpRequest::Undo {
-                job: JobId::from_parts(dpro_core::units::UnixMillis(1), 2),
+                job: JobId::from_parts(crate::units::UnixMillis(1), 2),
             },
         ];
         for r in &all {

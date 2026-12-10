@@ -17,12 +17,10 @@ use std::{
     fs::{self, File},
     io,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::Arc,
 };
 
+pub use dpro_core::review::{Approval, Approver, PlanId, RequestId};
 use dpro_core::{
     OsError,
     cancel::CancelToken,
@@ -44,32 +42,6 @@ use crate::{
 /// Plans a target keeps; the oldest goes first, and applying it then answers
 /// [`Refusal::UnknownPlan`].
 pub const PLANS_KEPT: usize = 4;
-
-/// A stored plan's name: per process, never reused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct PlanId(u64);
-
-impl PlanId {
-    fn next() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        Self(NEXT.fetch_add(1, Ordering::Relaxed))
-    }
-}
-
-/// What the user (or, with A8, an agent) gave to apply a plan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Approval {
-    pub confirmation: Confirmation,
-    /// The count typed, for [`Confirmation::TypedCount`].
-    pub typed: Option<u64>,
-    pub by: Approver,
-}
-
-/// Who approved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Approver {
-    User,
-}
 
 /// Why an apply didn't start. Nothing was journaled or changed.
 #[derive(Debug, Clone)]
