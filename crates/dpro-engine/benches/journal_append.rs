@@ -20,7 +20,7 @@ use dpro_core::{
     units::{Bytes, UnixMillis},
 };
 use dpro_engine::{
-    job::{self, Applied, Backend, MonotonicClock, RunConfig},
+    job::{self, Applied, Backend, LatestProgress, MonotonicClock, RunConfig},
     journal::{Begin, JournalSink, JournalWriter},
 };
 
@@ -135,6 +135,29 @@ fn journal_append(c: &mut Criterion) {
             },
         );
     }
+    // TD-0009 A5.7: the GUI's progress hook, one relaxed store per change; budget ≤ 2 % over
+    // 100k_sync_us/0 (57.5 ms in Docker before the hook).
+    group.bench_function("100k_progress", |b| {
+        b.iter(|| {
+            let sink = CostedSink {
+                bytes: Vec::with_capacity(32 << 20),
+                sync_cost: Duration::ZERO,
+            };
+            let mut progress = LatestProgress::new();
+            let result = JournalWriter::create(sink, &begin()).and_then(|journal| {
+                job::run_with_progress(
+                    black_box(&plan),
+                    &mut NullBackend,
+                    journal,
+                    &CancelToken::new(),
+                    &MonotonicClock::new(),
+                    RunConfig::default(),
+                    &mut progress,
+                )
+            });
+            black_box((result.map(|(summary, _)| summary.syncs), progress.get()))
+        });
+    });
     group.finish();
 }
 

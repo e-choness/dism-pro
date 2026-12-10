@@ -409,6 +409,14 @@ dependencies = [
 [[package]]
 name = "dismpro"
 version = "0.1.0"
+dependencies = [
+ "dpro-app",
+ "dpro-cli-fmt",
+ "dpro-core",
+ "dpro-engine",
+ "dpro-ui",
+ "dpro-win",
+]
 
 [[package]]
 name = "dismpro-cli"
@@ -432,7 +440,9 @@ dependencies = [
  "criterion",
  "dpro-core",
  "gungraun",
+ "postcard",
  "proptest",
+ "serde",
  "thiserror",
 ]
 

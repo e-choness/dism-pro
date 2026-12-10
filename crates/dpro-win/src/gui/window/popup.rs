@@ -855,6 +855,7 @@ fn create(owner: HWND, kind: PopupKind, rect: RectPx, gpu: Option<&Gpu>) -> Opti
     Some(Window {
         hwnd,
         life,
+        maximize: false,
         #[cfg(test)]
         _serial: serial,
     })
@@ -1036,6 +1037,8 @@ mod tests {
             size: (320, 200),
             min_size: (100, 100),
             compose: Compose::Never,
+            custom_frame: false,
+            placement: None,
         };
         let window = Window::new(&options, Box::new(handler)).expect("a window");
         (window, log, paints)

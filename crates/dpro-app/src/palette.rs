@@ -13,7 +13,7 @@
 //! Keywords count only for the first two kinds, at a third of the weight. A label that starts with
 //! the whole query, recent use and a short label add smaller bonuses. Ties keep registry order.
 
-use crate::fold::search_text;
+use crate::{command::EntryRef, fold::search_text};
 
 /// The most bytes of a folded label, keywords or query that ranking looks at.
 const TEXT_MAX: usize = 256;
@@ -144,6 +144,95 @@ fn initials(term: &str, text: &str) -> bool {
 fn subsequence(term: &str, text: &str) -> bool {
     let mut have = text.chars();
     term.chars().all(|c| have.any(|h| h == c))
+}
+
+/// The open palette (TD-0009 A5.4): the query, what its entries do, their ranking and the
+/// highlighted row. The binary folds the entries' localized labels when it opens
+/// ([`needs_entries`](Self::needs_entries), [`set_entries`](Self::set_entries)); each edit
+/// ranks them again.
+#[derive(Debug, Default)]
+pub struct PaletteVm {
+    pub open: bool,
+    pub query: String,
+    /// What each entry does, in entry order.
+    pub refs: Vec<EntryRef>,
+    /// The entries folded for matching; empty until the binary sets them.
+    entries: Vec<PaletteEntry>,
+    /// The entries matching the query, `(entry, score)`, best first.
+    pub ranked: Vec<(u32, Score)>,
+    /// The highlighted row, by its place in `ranked`.
+    pub highlighted: Option<u32>,
+}
+
+impl PaletteVm {
+    /// Opens on `refs` with an empty query.
+    pub(crate) fn open(&mut self, refs: impl FnOnce(&mut Vec<EntryRef>)) {
+        self.open = true;
+        self.query.clear();
+        refs(&mut self.refs);
+        self.entries.clear();
+        self.ranked.clear();
+        self.highlighted = None;
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.open = false;
+        self.query.clear();
+        self.refs.clear();
+        self.entries.clear();
+        self.ranked.clear();
+        self.highlighted = None;
+    }
+
+    /// Whether it's open and waiting for its entries' labels.
+    #[must_use]
+    pub fn needs_entries(&self) -> bool {
+        self.open && self.entries.len() != self.refs.len()
+    }
+
+    /// The entries, folded, one per [`refs`](Self::refs) entry in order.
+    pub fn set_entries(&mut self, entries: Vec<PaletteEntry>) {
+        self.entries = entries;
+        self.rank();
+    }
+
+    /// Replaces the query's bytes `start..end` with `insert`, then ranks again. An edit that
+    /// doesn't fit the query (a stale range) is dropped.
+    pub(crate) fn edit(&mut self, start: u32, end: u32, insert: &str) -> bool {
+        let (start, end) = (start as usize, end as usize);
+        if start > end || !self.query.is_char_boundary(start) || !self.query.is_char_boundary(end) {
+            return false;
+        }
+        self.query.replace_range(start..end, insert);
+        self.rank();
+        true
+    }
+
+    fn rank(&mut self) {
+        rank(&self.query, &self.entries, &mut self.ranked);
+        self.highlighted = (!self.ranked.is_empty()).then_some(0);
+    }
+
+    /// Moves the highlight up (`true`) or down, wrapping.
+    pub(crate) fn step(&mut self, up: bool) {
+        let n = u32::try_from(self.ranked.len()).unwrap_or(u32::MAX);
+        if n == 0 {
+            return;
+        }
+        self.highlighted = Some(match (self.highlighted, up) {
+            (None | Some(0), true) => n - 1,
+            (Some(h), true) => h - 1,
+            (None, false) => 0,
+            (Some(h), false) => (h + 1) % n,
+        });
+    }
+
+    /// What the row at `row` (a place in `ranked`) does.
+    #[must_use]
+    pub fn at(&self, row: u32) -> Option<EntryRef> {
+        let (entry, _) = *self.ranked.get(row as usize)?;
+        self.refs.get(entry as usize).copied()
+    }
 }
 
 #[cfg(test)]

@@ -157,12 +157,32 @@ raw-API baseline, measured in this job, so it holds on whatever machine the runn
       that keyboard tip stays past ten double-click times with no ToolTipClosed (A4.4), and Esc
       raises it. The events' times are advisory (100 ms).
 
-The probe target is dpro-ui's `shell` example until roadmap 3.2 gives dismpro.exe its shell.
+  U24 Target shown (TD-0009 A5.7, roadmap 3.2 slice 5a): dismpro.exe from process start to the
+      end of the paint that shows the online target (--ui-probe target), median of the rounds,
+      interleaved with bare_window's first frame. Gate: <= 3x bare_window's first frame; advisory:
+      <= 250 ms (doc 04).
+  U25 dismpro.exe's idle working set: U6 and U7's gates on `app`, with the engine's share
+      (app minus shell) reported, advisory <= 6 MiB.
+  Custom frame (TD-0009 A5.5, A5.9, slice 5b): dismpro.exe draws its title bar. Gates:
+      WM_NCHITTEST answers 2, 8, 9, 20, 1, 12, 13 and 14 at the caption, Minimize, Maximize,
+      Close, the page and the top border and corners; UI Automation sees exactly one Minimize,
+      Maximize and Close; Invoke Maximize fills the work area exactly and shows Restore, Invoke
+      Restore restores, Invoke Close closes. Snap layouts aren't checked (A5.3).
+  Shell (TD-0009 A5.9, slice 5e): dismpro.exe as a user meets it. Gates: F6 moves UIA's focus at
+      each press and comes back round to the first region; Ctrl+K focuses the palette field, and
+      "activity" then Enter selects the rail's Activity; the switcher lists the online target
+      first; Activity lists "Enable Windows features" when a journal is on C: (T3's smoke); a window
+      closed maximized writes the state file and opens maximized again. Running-job checks wait
+      for 3.3 (A5.10 item 4).
+
+dismpro.exe runs as `app` in U4, U6 and U7 next to dpro-ui's `shell` example. The widget sections
+(U12 and on) stay on the `shell` example until the product has their content (TD-0009 A5.5).
 Results go to annotations and the job summary; the raw reports and screenshots go to -Out, which
 CI keeps as the ui-gates artifact.
 #>
 param(
     [string] $Bin = 'dist-t3',
+    [string] $App = 'dist/x86_64-pc-windows-msvc/dismpro.exe',
     [string] $Out = 'ui-gates',
     [int] $Rounds = 9,
     [string] $Size = '1000x700'
@@ -183,14 +203,15 @@ trap {
 }
 
 $Bin = (Resolve-Path $Bin).Path
+$App = (Resolve-Path $App).Path
 $null = New-Item -ItemType Directory -Force $Out
 $Out = (Resolve-Path $Out).Path
 # The parameters are fixed from here on. PowerShell's names ignore case: Value cells' `$size = ...`
 # once replaced -Size, and the Data table's shell then got `--size '37.0 MB'` and exited.
 # (Set-Variable, not .Options: CI calls the script from another, where parameters are optimized
 # locals whose Options can't be set.)
-Set-Variable -Name Bin, Out, Rounds, Size -Option ReadOnly -Force
-$exe = [ordered]@{ bare = Join-Path $Bin 'bare_window.exe'; shell = Join-Path $Bin 'shell.exe' }
+Set-Variable -Name Bin, App, Out, Rounds, Size -Option ReadOnly -Force
+$exe = [ordered]@{ bare = Join-Path $Bin 'bare_window.exe'; shell = Join-Path $Bin 'shell.exe'; app = $App }
 foreach ($path in $exe.Values) {
     if (-not (Test-Path $path)) { throw "missing $path (docker compose run --rm t3-tools builds it)" }
 }
@@ -199,6 +220,7 @@ $targets = [ordered]@{
     bare  = @{ Path = $exe.bare; Args = @(); Composed = 0 }
     shell = @{ Path = $exe.shell; Args = @(); Composed = 0 }
     glass = @{ Path = $exe.shell; Args = @('--materials', 'glass'); Composed = 1 }
+    app   = @{ Path = $exe.app; Args = @(); Composed = 0 }
 }
 $names = @($targets.Keys)
 $failed = 0
@@ -269,7 +291,7 @@ foreach ($n in $names) {
     $lines += '{0,-6} {1,7:N1} ms  (min {2:N1}, max {3:N1})  {4}' -f $n, (Get-Median $times[$n]), $stats.Minimum, $stats.Maximum, (Format-Presenter $last[$n])
 }
 $ok = $true
-foreach ($n in @('shell', 'glass')) {
+foreach ($n in @('shell', 'glass', 'app')) {
     $ratio = (Get-Median $times[$n]) / (Get-Median $times.bare)
     $want = if ($targets[$n].Composed -eq 1) { 'composition' } else { 'GDI' }
     $lines += '{0,-6} ratio {1:N2}  {2}; presenter {3} in every run  {4}' -f $n, $ratio, (Format-Verdict ($ratio -le 3)), $want, (Format-Verdict $presenterOk[$n])
@@ -292,7 +314,7 @@ foreach ($n in $names) {
         $n, ($r.idle_cpu_us / 1000), $r.messages, $r.timers, $r.paints, ($r.working_set_kib / 1024), ($r.private_kib / 1024), (Format-Presenter $r)
 }
 $ok = $true
-foreach ($n in @('shell', 'glass')) {
+foreach ($n in @('shell', 'glass', 'app')) {
     $r = $idle[$n]
     $quiet = $r.timers -eq 0 -and $r.paints -eq 0
     $small = $r.working_set_kib -le 40 * 1024
@@ -304,6 +326,42 @@ foreach ($n in @('shell', 'glass')) {
     $ok = $ok -and $quiet -and $small -and $presenterOk[$n]
 }
 Publish 'U6, U7 idle' $lines $ok
+if (-not $ok) { $failed++ }
+
+# U24 target shown, U25 (TD-0009 A5.7) --------------------------------------------------------------
+# dismpro.exe from process start to the paint that shows the online target, interleaved with
+# bare_window's first frame; round 0 warms the cache and is discarded.
+$shown = [Collections.Generic.List[double]]::new()
+$bareFirst = [Collections.Generic.List[double]]::new()
+$lastShown = $null
+for ($round = 0; $round -le $Rounds; $round++) {
+    $order = if ($round % 2) { @('bare', 'app') } else { @('app', 'bare') }
+    foreach ($n in $order) {
+        if ($n -eq 'bare') {
+            $r = Invoke-Probe 'bare' 'first-frame'
+            if ($round -gt 0) { $bareFirst.Add($r.first_frame_us / 1000) }
+        } else {
+            $r = Invoke-Probe 'app' 'target'
+            $lastShown = $r
+            if ($round -gt 0) { $shown.Add($r.target_us / 1000) }
+        }
+        Start-Sleep -Milliseconds 300
+    }
+}
+$median = Get-Median $shown
+$ratio = $median / (Get-Median $bareFirst)
+$stats = $shown | Measure-Object -Minimum -Maximum
+$ok = $ratio -le 3
+$lines = @("dismpro.exe, process start to the paint that shows the online target at $Size, median of $Rounds rounds interleaved with bare_window's first frame (gate: <= 3x; advisory: <= 250 ms)")
+$lines += 'app    {0,7:N1} ms  (min {1:N1}, max {2:N1})  {3}' -f $median, $stats.Minimum, $stats.Maximum, (Format-Presenter $lastShown)
+$lines += 'bare   {0,7:N1} ms  (first frame)' -f (Get-Median $bareFirst)
+$lines += 'U24 ratio {0:N2}  {1}' -f $ratio, (Format-Verdict $ok)
+if ($median -gt 250) { $lines += 'advisory: over 250 ms (doc 04)' }
+# U25: U7's gate on dismpro.exe above; the engine's share is what it adds to the shell example.
+$share = ($idle.app.working_set_kib - $idle.shell.working_set_kib) / 1024
+$lines += 'U25 working set {0:N1} MiB (gated above as U7 on app); engine share {1:N1} MiB vs shell, advisory <= 6 MiB' -f ($idle.app.working_set_kib / 1024), $share
+if ($share -gt 6) { $lines += 'advisory: the engine share is over 6 MiB' }
+Publish 'U24 target shown, U25' $lines $ok
 if (-not $ok) { $failed++ }
 
 # U12 UI Automation --------------------------------------------------------------------------------
@@ -2944,5 +3002,227 @@ foreach ($k in $checks.Keys) { $lines += '{0,-50} {1}' -f $k, (Format-Verdict $c
 $ok = $checks.Count -gt 0 -and -not ($checks.Values -contains $false)
 Publish 'Accessibility depth: menus' $lines $ok
 if (-not $ok) { $failed++ }
+
+# Custom frame (TD-0009 A5.5, A5.9, roadmap 3.2 slice 5b) -------------------------------------------
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class FrameGate {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+    [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out RECT r);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref POINT p);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] public static extern bool GetMonitorInfoW(IntPtr mon, ref MONITORINFO mi);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    // WM_NCHITTEST at a client point, as Windows sends it: signed screen coordinates.
+    public static int Hit(IntPtr hwnd, int x, int y) {
+        POINT p = new POINT { X = x, Y = y };
+        ClientToScreen(hwnd, ref p);
+        long lp = ((long)(p.Y & 0xFFFF) << 16) | (long)(p.X & 0xFFFF);
+        return (int)SendMessageW(hwnd, 0x0084, IntPtr.Zero, new IntPtr(lp));
+    }
+    // The client area's screen rectangle.
+    public static RECT ClientOnScreen(IntPtr hwnd) {
+        RECT c; GetClientRect(hwnd, out c);
+        POINT p = new POINT { X = 0, Y = 0 };
+        ClientToScreen(hwnd, ref p);
+        return new RECT { Left = p.X, Top = p.Y, Right = p.X + c.Right, Bottom = p.Y + c.Bottom };
+    }
+    public static RECT Work(IntPtr hwnd) {
+        MONITORINFO mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+        GetMonitorInfoW(MonitorFromWindow(hwnd, 2), ref mi);
+        return mi.rcWork;
+    }
+}
+'@
+# dismpro.exe draws its title bar: WM_NCHITTEST answers the caption, the three buttons and the top
+# border at points computed from the tokens (52 epx bar, 46 epx caption buttons; 262 epx in from
+# the right is the 16 epx gap between the search box and Activity, past Settings and Activity at
+# 40 epx with 16 epx gaps: the bar's own, so the caption whatever the pill's width); UI Automation sees one
+# Minimize, Maximize and Close each (no stale system title bar); Maximize fills the work area
+# exactly and turns into Restore; Close closes. Snap layouts aren't checked: the runner's shell
+# may not show the flyout (A5.3).
+$lines = @("dismpro.exe's custom frame at $Size (gates)")
+$checks = [ordered]@{}
+$p = Start-Process -FilePath $exe.app -ArgumentList @('--size', $Size) -PassThru
+$null = $p.Handle
+$hwnd = [IntPtr]::Zero
+try {
+    $shown = Wait-Until { $p.Refresh(); $script:hwnd = $p.MainWindowHandle; $script:hwnd -ne [IntPtr]::Zero -and [UiaGateWin32]::IsWindowVisible($script:hwnd) } 30000
+    if (-not $shown) { throw "dismpro.exe showed no window in 30 s ($(if ($p.HasExited) { "exited with code $($p.ExitCode)" } else { 'still running' }))" }
+    $root = $ae::FromHandle($hwnd)
+    $close = $null
+    $null = Wait-Until { $script:close = Find-Elements $root $types::Button 'Close' | Select-Object -First 1; $null -ne $script:close } 10000
+    $checks['the tree has Close'] = $null -ne $close
+    $s = [FrameGate]::GetDpiForWindow($hwnd) / 96.0
+    $c = New-Object FrameGate+RECT
+    [void][FrameGate]::GetClientRect($hwnd, [ref] $c)
+    $w = $c.Right
+    $y = [int](26 * $s)
+    $want = [ordered]@{
+        'caption (2)'        = @([int]($w - 262 * $s), $y, 2)
+        'Minimize (8)'       = @([int]($w - 115 * $s), $y, 8)
+        'Maximize (9)'       = @([int]($w - 69 * $s), $y, 9)
+        'Close (20)'         = @([int]($w - 23 * $s), $y, 20)
+        'page (1)'           = @([int]($w / 2), [int](300 * $s), 1)
+        'top border (12)'    = @([int]($w / 2), 1, 12)
+        'top left (13)'      = @(1, 1, 13)
+        'top right (14)'     = @(($w - 2), 1, 14)
+    }
+    $got = @()
+    foreach ($k in $want.Keys) {
+        $x, $yy, $code = $want[$k]
+        $hit = [FrameGate]::Hit($hwnd, $x, $yy)
+        $got += "$k at ($x, $yy): $hit"
+        $checks["WM_NCHITTEST $k"] = $hit -eq $code
+    }
+    $lines += "hit tests: $($got -join '; ')"
+    foreach ($name in 'Minimize', 'Maximize', 'Close') {
+        $n = @(Find-Elements $root $types::Button $name).Count
+        $lines += "UIA buttons named $name`: $n"
+        $checks["one $name button"] = $n -eq 1
+    }
+    $max = Find-Elements $root $types::Button 'Maximize' | Select-Object -First 1
+    if ($max) {
+        (Get-Pattern $max ([Windows.Automation.InvokePattern]::Pattern)).Invoke()
+        $zoomed = Wait-Until { [FrameGate]::IsZoomed($hwnd) } 3000
+        $checks['Invoke Maximize maximizes'] = $zoomed
+        if ($zoomed) {
+            Start-Sleep -Milliseconds 300
+            $client = [FrameGate]::ClientOnScreen($hwnd)
+            $work = [FrameGate]::Work($hwnd)
+            $lines += "maximized: client ($($client.Left), $($client.Top), $($client.Right), $($client.Bottom)), work area ($($work.Left), $($work.Top), $($work.Right), $($work.Bottom))"
+            $checks['maximized, the client area is the work area'] = $client.Left -eq $work.Left -and $client.Top -eq $work.Top -and $client.Right -eq $work.Right -and $client.Bottom -eq $work.Bottom
+            $restore = $null
+            $null = Wait-Until { $script:restore = Find-Elements $root $types::Button 'Restore' | Select-Object -First 1; $null -ne $script:restore } 3000
+            $checks['Maximize became Restore'] = $null -ne $restore
+            if ($restore) {
+                (Get-Pattern $restore ([Windows.Automation.InvokePattern]::Pattern)).Invoke()
+                $checks['Invoke Restore restores'] = Wait-Until { -not [FrameGate]::IsZoomed($hwnd) } 3000
+            }
+        }
+    }
+    $close = Find-Elements $root $types::Button 'Close' | Select-Object -First 1
+    if ($close) {
+        (Get-Pattern $close ([Windows.Automation.InvokePattern]::Pattern)).Invoke()
+        $checks['Invoke Close closes'] = $p.WaitForExit(5000)
+    }
+} catch {
+    $lines += "custom frame FAILED: $($_.Exception.Message)"
+    $checks['ran'] = $false
+} finally {
+    if (-not $p.HasExited) {
+        if ($hwnd -ne [IntPtr]::Zero) { [void][UiaGateWin32]::PostMessageW($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) } # WM_CLOSE
+        if (-not $p.WaitForExit(5000)) { $p.Kill() }
+    }
+}
+foreach ($k in $checks.Keys) { $lines += '{0,-50} {1}' -f $k, (Format-Verdict $checks[$k]) }
+$ok = $checks.Count -gt 0 -and -not ($checks.Values -contains $false)
+Publish 'Custom frame' $lines $ok
+if (-not $ok) { $failed++ }
+
+# Shell (TD-0009 A5.9, roadmap 3.2 slice 5e) --------------------------------------------------------
+# dismpro.exe as a user meets it: F6 moves UIA's focused element through the title bar, the rail
+# and the page and comes back round; Ctrl+K, "activity" and Enter select the rail's Activity; the
+# target switcher lists the online target first; Activity lists the TelnetClient job when T3's
+# smoke left a journal on this runner; and a window closed maximized saves the state file and
+# opens maximized again (the restart has no --size, which would win over the saved placement).
+$lines = @("dismpro.exe's shell at $Size (gates)")
+$checks = [ordered]@{}
+$stateFile = Join-Path $env:ProgramData 'DismPro\ui\state.v1'
+$opName = 'Enable Windows features' # op-features-enable, the job T3's smoke runs
+$journals = @(Get-ChildItem (Join-Path $env:ProgramData 'DismPro\journal') -Filter '*.dpj' -ErrorAction SilentlyContinue)
+$p = $null
+$hwnd = [IntPtr]::Zero
+function Start-Shell([string[]] $ArgList) {
+    $script:p = Start-Process -FilePath $exe.app -ArgumentList $ArgList -PassThru
+    $null = $script:p.Handle
+    $shown = Wait-Until { $script:p.Refresh(); $script:hwnd = $script:p.MainWindowHandle; $script:hwnd -ne [IntPtr]::Zero -and [UiaGateWin32]::IsWindowVisible($script:hwnd) } 30000
+    if (-not $shown) { throw "dismpro.exe showed no window in 30 s" }
+    $root = $ae::FromHandle($script:hwnd)
+    $null = Wait-Until { $null -ne (Find-First $root $types::Button 'Close') } 10000
+    [void][TextGateWin32]::SetForegroundWindow($script:hwnd)
+    $root
+}
+try {
+    $root = Start-Shell @('--size', $Size)
+    # F6, four times: three regions and back to the first.
+    $seen = @()
+    foreach ($i in 1..4) {
+        Send-Key 0x75
+        Start-Sleep -Milliseconds 200
+        $f = $ae::FocusedElement
+        $seen += "$($f.Current.ControlType.ProgrammaticName -replace 'ControlType\.', '') '$($f.Current.Name)'"
+    }
+    $lines += "F6: $($seen -join ' -> ')"
+    $checks['F6 moves the focus at each press'] = ($seen[0] -ne $seen[1]) -and ($seen[1] -ne $seen[2]) -and ($seen[2] -ne $seen[3])
+    # The regions with a stop: the title bar, the rail, and the page when it has one. F6 comes
+    # back round to the first within four presses.
+    $checks['F6 comes back round to the first region'] = @($seen[1..3]) -contains $seen[0]
+    # The palette: Ctrl+K, a query, Enter.
+    [void][TextGateWin32]::Chord([uint16[]] @(0x11), 0x4B)
+    $checks['Ctrl+K focuses the palette field'] = Wait-Until { Test-Focused $types::Edit 'Search commands' } 2000
+    [void][TextGateWin32]::Type('activity')
+    Start-Sleep -Milliseconds 150
+    Send-Key 0x0D
+    $activity = $null
+    $picked = Wait-Until { $script:activity = Find-First $root $types::ListItem 'Activity'; $null -ne $script:activity -and (Test-Selected $script:activity) } 2000
+    $checks['Ctrl+K, "activity", Enter selects the rail''s Activity'] = $picked
+    # The switcher: the pill opens a menu whose first item is the online target.
+    $pill = Find-Elements $root $types::Button $null | Where-Object { $_.Current.Name -like 'This PC*' } | Select-Object -First 1
+    if ($pill) {
+        # The pill is a menu button: UIA expands it (ExpandCollapse, as A4.5 gives one).
+        (Get-Pattern $pill ([Windows.Automation.ExpandCollapsePattern]::Pattern)).Expand()
+        $menu = $null
+        $null = Wait-Until { $script:menu = Get-Shown $hwnd | Select-Object -First 1; $null -ne $script:menu } 2000
+        $items = if ($menu) { @(Find-Elements ($ae::FromHandle($menu)) $types::MenuItem $null) } else { @() }
+        $lines += "switcher: $(@($items | ForEach-Object { $_.Current.Name }) -join ' | ')"
+        $checks['the switcher lists the online target first'] = $items.Count -gt 0 -and $items[0].Current.Name -like 'This PC*'
+        Send-Key 0x1B
+        $null = Wait-Until { @(Get-Shown $hwnd).Count -eq 0 } 2000
+    } else {
+        $checks['the pill names the online target'] = $false
+    }
+    # History: the job T3's smoke ran, when it left a journal here.
+    if ($journals.Count -gt 0) {
+        # A row or its first cell, whichever names it: any element named for the operation.
+        $named = [Windows.Automation.PropertyCondition]::new($ae::NameProperty, $opName)
+        $listed = Wait-Until { $null -ne $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $named) } 5000
+        $lines += "journals on C:: $($journals.Count)"
+        $checks['Activity lists the job T3''s smoke ran'] = $listed
+    } else {
+        $lines += 'no journal on C: (T3''s smoke enables nothing here): History not checked'
+    }
+    # Placement: maximized, closed, reopened maximized.
+    $max = Find-First $root $types::Button 'Maximize'
+    (Get-Pattern $max ([Windows.Automation.InvokePattern]::Pattern)).Invoke()
+    $checks['Invoke Maximize maximizes'] = Wait-Until { [FrameGate]::IsZoomed($hwnd) } 3000
+    $close = Find-First $root $types::Button 'Close'
+    (Get-Pattern $close ([Windows.Automation.InvokePattern]::Pattern)).Invoke()
+    $checks['Invoke Close closes'] = $p.WaitForExit(5000)
+    $checks['the state file is written'] = Test-Path $stateFile
+    $root = Start-Shell @()
+    $checks['it opens maximized again'] = Wait-Until { [FrameGate]::IsZoomed($hwnd) } 3000
+} catch {
+    $lines += "shell FAILED: $($_.Exception.Message)"
+    $checks['ran'] = $false
+} finally {
+    if ($p -and -not $p.HasExited) {
+        if ($hwnd -ne [IntPtr]::Zero) { [void][UiaGateWin32]::PostMessageW($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) } # WM_CLOSE
+        if (-not $p.WaitForExit(5000)) { $p.Kill() }
+    }
+    # The next run starts from no saved placement.
+    Remove-Item $stateFile -ErrorAction SilentlyContinue
+}
+foreach ($k in $checks.Keys) { $lines += '{0,-50} {1}' -f $k, (Format-Verdict $checks[$k]) }
+$ok = $checks.Count -gt 0 -and -not ($checks.Values -contains $false)
+Publish 'Shell' $lines $ok
+if (-not $ok) { $failed++ }
+
 
 exit $failed

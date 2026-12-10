@@ -6,14 +6,8 @@ use dpro_core::id::JobId;
 use dpro_mcp::catalog::Toolset;
 use lexopt::{Arg, Parser, ValueExt};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TargetSel {
-    Online,
-    /// A volume root or offline Windows root (`D:`, `D:\`, `E:\mnt`).
-    Root(PathBuf),
-    /// A mounted image directory.
-    Image(PathBuf),
-}
+/// The `--target` grammar, shared with `dismpro.exe` (TD-0009 A5.5).
+pub(crate) use dpro_engine::target_spec::TargetSpec as TargetSel;
 
 /// What a mutating command does with its plan (TD-0002 §4). `--dry-run` and `--yes` are
 /// mutually exclusive, so they're one setting rather than two flags.
@@ -262,26 +256,7 @@ fn parse_toolsets(list: &str) -> Result<Vec<Toolset>, UsageError> {
 }
 
 pub(crate) fn target(s: &str) -> Result<TargetSel, UsageError> {
-    if s.eq_ignore_ascii_case("online") {
-        return Ok(TargetSel::Online);
-    }
-    if let Some(dir) = s.strip_prefix("image:") {
-        return Ok(TargetSel::Image(PathBuf::from(dir)));
-    }
-    let bytes = s.as_bytes();
-    let is_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
-    if is_drive {
-        // `D:` alone means the volume root, not the current directory on D:.
-        let root = if s.len() == 2 {
-            format!("{s}\\")
-        } else {
-            s.to_owned()
-        };
-        return Ok(TargetSel::Root(PathBuf::from(root)));
-    }
-    Err(UsageError(format!(
-        "invalid --target {s:?} (use online, D:, a path like D:\\ or image:<dir>)"
-    )))
+    dpro_engine::target_spec::parse(s).map_err(|e| UsageError(e.to_string()))
 }
 
 fn command(words: &[String]) -> Result<Command, UsageError> {

@@ -21,6 +21,7 @@ dpro-engine = { path = "crates/dpro-engine" }
 dpro-broker = { path = "crates/dpro-broker" }
 dpro-mcp = { path = "crates/dpro-mcp" }
 dpro-sys = { path = "crates/dpro-sys" }
+dpro-ui = { path = "crates/dpro-ui" }
 dpro-win = { path = "crates/dpro-win" }
 # Win32 FFI for dpro-win (coding standards §7: windows-sys over windows). MIT OR Apache-2.0.
 windows-sys = { version = "0.61.2", features = [
@@ -44,6 +45,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
+    "Win32_System_Shutdown",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Time",

@@ -8,7 +8,13 @@
 //!
 //! Plan staleness (OS build, fingerprint) is checked by the caller before `run`.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use dpro_core::{
     OsError,
@@ -83,6 +89,51 @@ impl Clock for MonotonicClock {
     }
 }
 
+/// Hears a job's progress: after each change's outcome, how many of the plan's changes have one
+/// (TD-0009 A5.7). Called on the job's thread once per change, so it must be cheap (≤ 1 µs, doc
+/// 04 §5): store the value, don't send it.
+pub trait ProgressSink {
+    fn progress(&mut self, done: u32, total: u32);
+}
+
+/// No one listens: the CLI's runs.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoProgress;
+
+impl ProgressSink for NoProgress {
+    #[inline]
+    fn progress(&mut self, _done: u32, _total: u32) {}
+}
+
+/// The latest progress only, for another thread to read when it likes (the GUI's bridge, every
+/// 50 ms while a job runs): one relaxed store per change.
+#[derive(Debug, Clone, Default)]
+pub struct LatestProgress(Arc<AtomicU64>);
+
+impl LatestProgress {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `(done, total)` as last stored; `(0, 0)` before the first change.
+    #[must_use]
+    pub fn get(&self) -> (u32, u32) {
+        let v = self.0.load(Ordering::Relaxed);
+        let done = u32::try_from(v >> 32).unwrap_or(u32::MAX);
+        let total = u32::try_from(v & u64::from(u32::MAX)).unwrap_or(u32::MAX);
+        (done, total)
+    }
+}
+
+impl ProgressSink for LatestProgress {
+    #[inline]
+    fn progress(&mut self, done: u32, total: u32) {
+        self.0
+            .store(u64::from(done) << 32 | u64::from(total), Ordering::Relaxed);
+    }
+}
+
 /// Batching policy (TD-0001 §5.2: 256 intents or 50 ms).
 #[derive(Debug, Clone, Copy)]
 pub struct RunConfig {
@@ -118,11 +169,36 @@ pub struct JobSummary {
 pub fn run<B: Backend, W: JournalSink>(
     changes: &[Change<String>],
     backend: &mut B,
-    mut journal: JournalWriter<W>,
+    journal: JournalWriter<W>,
     cancel: &CancelToken,
     clock: &impl Clock,
     config: RunConfig,
 ) -> Result<(JobSummary, W), JournalError> {
+    run_with_progress(
+        changes,
+        backend,
+        journal,
+        cancel,
+        clock,
+        config,
+        &mut NoProgress,
+    )
+}
+
+/// [`run`], telling `progress` after each change's outcome how many have one.
+///
+/// # Errors
+/// As [`run`].
+pub fn run_with_progress<B: Backend, W: JournalSink>(
+    changes: &[Change<String>],
+    backend: &mut B,
+    mut journal: JournalWriter<W>,
+    cancel: &CancelToken,
+    clock: &impl Clock,
+    config: RunConfig,
+    progress: &mut impl ProgressSink,
+) -> Result<(JobSummary, W), JournalError> {
+    let total = index(changes.len());
     let batch = config.batch.max(1);
     let mut summary = JobSummary {
         status: JobStatus::Completed,
@@ -197,6 +273,7 @@ pub fn run<B: Backend, W: JournalSink>(
                 index: index(i),
                 outcome,
             })?;
+            progress.progress(index(i + 1), total);
             if cancel.is_cancelled() {
                 summary.status = JobStatus::Cancelled;
                 break 'job;
@@ -388,6 +465,41 @@ mod tests {
         .unwrap();
         assert!(summary.syncs > 3, "{summary:?}");
         assert_eq!(summary.applied, 10);
+    }
+
+    /// TD-0009 A5.7: the sink hears each change's outcome in order, failures too, ending at the
+    /// plan's length; `LatestProgress` keeps the last.
+    #[test]
+    fn progress_counts_every_outcome_up_to_the_total() {
+        struct Heard(Vec<(u32, u32)>, LatestProgress);
+        impl ProgressSink for Heard {
+            fn progress(&mut self, done: u32, total: u32) {
+                self.0.push((done, total));
+                self.1.progress(done, total);
+            }
+        }
+        let changes: Vec<_> = (0..300).map(|i| set(&format!("v{i}"), i)).collect();
+        let mut reg = FakeRegistry {
+            fail_on: Some("v7".into()),
+            ..FakeRegistry::default()
+        };
+        let latest = LatestProgress::new();
+        assert_eq!(latest.get(), (0, 0));
+        let mut heard = Heard(Vec::new(), latest.clone());
+        let journal = JournalWriter::create(Vec::new(), &begin()).unwrap();
+        let clock = StepClock {
+            t: Cell::new(Duration::ZERO),
+            step: Duration::ZERO,
+        };
+        let config = RunConfig::default();
+        let cancel = CancelToken::new();
+        run_with_progress(
+            &changes, &mut reg, journal, &cancel, &clock, config, &mut heard,
+        )
+        .unwrap();
+        let want: Vec<_> = (1..=300).map(|d| (d, 300)).collect();
+        assert_eq!(heard.0, want);
+        assert_eq!(latest.get(), (300, 300));
     }
 
     #[test]

@@ -75,6 +75,7 @@ mod tooltip;
 mod tree;
 mod ui;
 mod values;
+pub mod views;
 
 // Slice 6d: scopes and slides (TD-0009 A3.5 additions 10, 11).
 mod scope;

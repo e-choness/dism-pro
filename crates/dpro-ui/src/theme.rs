@@ -976,6 +976,51 @@ pub mod tokens {
         pub const CONTROL_H: f32 = 32.0;
         /// The drive list's least width: `C:\` and its chevron at 100 % text.
         pub const DRIVES_W: f32 = 88.0;
+        /// The Name column's least width.
+        pub const NAME_MIN: f32 = 160.0;
+        /// The Date modified column's width, and its least.
+        pub const MODIFIED_W: f32 = 160.0;
+        pub const MODIFIED_MIN: f32 = 96.0;
+    }
+
+    // Roadmap 3.2: the app shell (TD-0009 A5.5; artboards 01, 03 and 06, doc 05 §4).
+
+    /// The app shell's bar, rail, breakpoints and page, in epx.
+    pub mod shell {
+        /// The title bar's least height; taller when the text size needs it.
+        pub const TITLE_BAR: f32 = 52.0;
+        /// A caption button's width (Minimize, Maximize or Restore, Close).
+        pub const CAPTION_BUTTON_W: f32 = 46.0;
+        /// `[≡]`, Activity and Settings: square icon buttons.
+        pub const TITLE_ICON_BUTTON: f32 = 40.0;
+        /// The least drag area the bar keeps at any width.
+        pub const DRAG_MIN: f32 = 40.0;
+        /// The least the target pill shrinks to: its detail trims first, then its kind; ▾ stays. At
+        /// 800 epx, just above `BREAK_COMPACT`, the bar's fixed parts leave it about this much.
+        pub const PILL_MIN: f32 = 96.0;
+        /// The search box, and below [`BREAK_RAIL`].
+        pub const SEARCH_W: f32 = 320.0;
+        pub const SEARCH_W_NARROW: f32 = 200.0;
+        /// The rail, docked and collapsed.
+        pub const RAIL_W: f32 = 240.0;
+        pub const RAIL_COLLAPSED_W: f32 = 56.0;
+        /// A rail item's least height.
+        pub const RAIL_ITEM: f32 = 40.0;
+        pub const RAIL_GROUP_PAD_TOP: f32 = 16.0;
+        pub const RAIL_GROUP_PAD_BOTTOM: f32 = 6.0;
+        /// Below this the rail collapses and the search box narrows.
+        pub const BREAK_RAIL: f32 = 1000.0;
+        /// Below this the title hides, the search box becomes a button, the page's padding halves.
+        pub const BREAK_COMPACT: f32 = 800.0;
+        /// Below this the mark hides and the pill shows its dot and kind only.
+        pub const BREAK_MINIMAL: f32 = 600.0;
+        /// A page's widest.
+        pub const PAGE_MAX_W: f32 = 1280.0;
+        /// A page's padding, and below [`BREAK_COMPACT`].
+        pub const PAGE_PAD: f32 = 32.0;
+        pub const PAGE_PAD_NARROW: f32 = 16.0;
+        /// The Activity button's dot.
+        pub const BADGE_DOT: f32 = 8.0;
     }
 }
 

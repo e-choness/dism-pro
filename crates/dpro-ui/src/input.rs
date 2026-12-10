@@ -757,7 +757,8 @@ impl<M> Ui<M> {
 
     /// Whether Tab can land on `at`, coming from `from`, and where: an interactive node, or for
     /// one in a group its [entry](Self::group_entry), unless `from` is in that group already or
-    /// the group is a suggestion list, which Tab skips (A3.5 addition 7).
+    /// the group is a suggestion list (A3.5 addition 7) or a title bar's caption buttons (A5.4),
+    /// which Tab skips.
     pub(crate) fn tab_stop(&self, at: u32, from: u32, forward: bool) -> u32 {
         if !self.nodes[at as usize].interactive() {
             // A viewport with no tab stop inside is one (A2.4).
@@ -771,7 +772,10 @@ impl<M> Ui<M> {
         if g == NIL {
             at
         } else if (from != NIL && self.nodes[from as usize].parent == g)
-            || self.nodes[g as usize].group == Some(Group::Suggestions)
+            || matches!(
+                self.nodes[g as usize].group,
+                Some(Group::Suggestions | Group::Caption)
+            )
         {
             NIL
         } else {

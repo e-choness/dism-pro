@@ -130,7 +130,8 @@ case "${task}" in
     # ffi-check-source, which prints the S-03 checks that .github/scripts/adk.ps1 compiles
     # against the ADK headers on the runner, so those headers never leave it (decision #22); and
     # G1's UI probes for .github/scripts/ui-gates.ps1 (TD-0009 §7): bare_window, the raw-API
-    # baseline, and shell, the probe target until dismpro.exe has its shell (roadmap 3.2); and
+    # baseline, and shell, the widget sections' probe target (dismpro.exe, from dist/, runs U4,
+    # U6, U7 and U24, TD-0009 A5.5); and
     # the vendored accesskit_windows's tests, a real window served to a UI Automation client
     # (TD-0009 A2.9), which Wine's UIA can't stand in for.
     xwin_splat

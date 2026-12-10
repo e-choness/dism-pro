@@ -89,6 +89,8 @@ pub(crate) struct Restore {
     pub(crate) freed: Option<FocusMemo>,
     /// A removal took focus with a scope: its memo, for the end of the build.
     pub(crate) pending: Option<FocusMemo>,
+    /// The focus each F6 region last had, by the region's key (TD-0009 A5.4).
+    regions: Vec<(Key, FocusMemo)>,
 }
 
 impl<M> Ui<M> {
@@ -200,6 +202,7 @@ impl<M> Ui<M> {
                 len: 0,
                 freed: None,
                 pending: None,
+                regions: Vec::new(),
             })
         })
     }
@@ -252,6 +255,78 @@ impl<M> Ui<M> {
     /// 7).
     fn holds_focus(&self, i: u32) -> bool {
         (self.nodes[i as usize].role.interactive() || self.lone_viewport(i)) && !self.suggestion(i)
+    }
+
+    /// F6 (`forward`) or Shift+F6 (TD-0009 A5.4): focus moves to the next landmark in tree order
+    /// (the title bar's region, the rail, the page, the drawer) with something to focus, to the
+    /// node it last had there, else its first stop, and the ring shows. Past the last landmark, or from
+    /// outside every landmark, it wraps to the first if `wrap`; if not, it stays and returns `Some(false)`, so the host can
+    /// hand the keyboard to a toast first. `None` without a landmark to go to.
+    pub fn cycle_region(&mut self, forward: bool, wrap: bool) -> Option<bool> {
+        let mut regions = Vec::new();
+        self.landmarks(ROOT, &mut regions);
+        let mut current = self.focus;
+        while current != NIL && current != ROOT && self.landmark_of(current).is_none() {
+            current = self.nodes[current as usize].parent;
+        }
+        let at = regions.iter().position(|&r| r == current);
+        regions.retain(|&r| r == current || self.first_stop_in(r) != NIL);
+        let at = at.and_then(|_| regions.iter().position(|&r| r == current));
+        let last = regions.len().checked_sub(1)?;
+        let to = match (at, forward) {
+            (Some(i), true) if i < last => i + 1,
+            (Some(i), false) if i > 0 => i - 1,
+            // Past the end, or outside every landmark (a page without regions), with a toast up:
+            // the toast first.
+            _ if !wrap => return Some(false),
+            // From outside every landmark, or wrapping round.
+            (_, true) => 0,
+            (_, false) => last,
+        };
+        let target = regions[to];
+        if target == current {
+            return Some(false);
+        }
+        if let (Some(_), Some(memo)) = (at, self.focus_memo()) {
+            let key = self.nodes[current as usize].key;
+            let saved = &mut self.restore_mut().regions;
+            saved.retain(|(k, _)| *k != key);
+            saved.push((key, memo));
+        }
+        let key = self.nodes[target as usize].key;
+        let memo = self
+            .restore
+            .as_ref()
+            .and_then(|r| r.regions.iter().find(|(k, _)| *k == key))
+            .map(|&(_, memo)| memo);
+        let back = memo
+            .map(|memo| self.memo_target(&memo))
+            .filter(|&i| i != NIL && self.within(i, target));
+        let stop = back.unwrap_or_else(|| self.first_stop_in(target));
+        self.focus_to(stop)?;
+        self.show_focus_ring();
+        Some(true)
+    }
+
+    /// The landmarks a client sees in `at`'s subtree, in tree order, into `out`.
+    fn landmarks(&self, at: u32, out: &mut Vec<u32>) {
+        for c in self.children_of(at) {
+            if self.nodes[c as usize].has_props() && self.landmark_of(c).is_some() {
+                out.push(c);
+            }
+            self.landmarks(c, out);
+        }
+    }
+
+    /// Whether `i` is `ancestor` or inside it.
+    fn within(&self, mut i: u32, ancestor: u32) -> bool {
+        while i != NIL {
+            if i == ancestor {
+                return true;
+            }
+            i = self.nodes[i as usize].parent;
+        }
+        false
     }
 
     /// The Main landmark, or [`NIL`]. There's one per page (A4.4); a sheet takes it away.

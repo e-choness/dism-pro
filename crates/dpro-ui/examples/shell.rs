@@ -152,6 +152,8 @@ mod win {
             min_size: (500, 400),
             // `platform::run` decides.
             compose: Compose::Never,
+            custom_frame: false,
+            placement: None,
         };
         let Ok(text) = DirectWrite::new() else {
             return ExitCode::FAILURE;

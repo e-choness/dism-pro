@@ -243,6 +243,16 @@ pub enum Event {
     /// main window moving, resizing, minimizing or changing DPI, or its presenter lost. The
     /// handler hides it ([`WindowCx::hide_popup`]).
     Dismiss,
+    /// A volume arrived or left (`WM_DEVICECHANGE` for `DBT_DEVTYP_VOLUME`, which Windows sends
+    /// every top-level window): a disk plugged in, a VHD attached, media inserted (TD-0009 A5.5).
+    Volumes,
+    /// Back (`true`) or Forward: the mouse's side buttons or a keyboard's browser keys
+    /// (`WM_APPCOMMAND`'s `APPCOMMAND_BROWSER_BACKWARD` and `_FORWARD`, TD-0009 A5.4). Return
+    /// `true` if it was used; otherwise Windows offers it to the parent.
+    History(bool),
+    /// The session is ending though a shutdown block was set ([`WindowCx::block_shutdown`]):
+    /// cancel what runs. The process ends soon after this returns.
+    EndSession,
 }
 
 /// The canvas for one paint: the window's pixels, premultiplied BGRA (`0xAARRGGBB`), row after row
@@ -289,6 +299,14 @@ pub trait Handler {
     /// every pointer move.
     fn cursor(&self) -> Cursor {
         Cursor::Arrow
+    }
+
+    /// What `p`, in the client area, is in a [custom frame](WindowOptions::custom_frame)'s title
+    /// bar: asked on every `WM_NCHITTEST` there, so it must be cheap. Not asked while the handler
+    /// handles an event (a nested message); the point is the client's then.
+    fn hit_test(&self, p: PointPx) -> NcHit {
+        let _ = p;
+        NcHit::Client
     }
 
     /// The whole accessibility tree of `surface`, for a UI Automation client's first request
@@ -338,6 +356,33 @@ pub trait Handler {
     }
 }
 
+/// What a point of a custom-frame window's client area is (TD-0009 A5.5): the handler's answer
+/// to `WM_NCHITTEST` there. Windows drags, double-clicks and snaps on [`Caption`](Self::Caption),
+/// and shows snap layouts over [`Maximize`](Self::Maximize).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NcHit {
+    /// The page's own: it gets pointer events.
+    #[default]
+    Client,
+    /// The title bar's drag area.
+    Caption,
+    Minimize,
+    /// Maximize, or Restore while maximized.
+    Maximize,
+    Close,
+}
+
+/// What the handler may ask of the main window's frame ([`WindowCx::window_cmd`]), as the caption
+/// buttons do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowCmd {
+    Minimize,
+    /// Maximize, or restore while maximized; Windows' animation and snap state stay.
+    ToggleMaximize,
+    /// As the frame's Close: the handler hears [`Event::Close`].
+    Close,
+}
+
 /// How a [`Window`] starts.
 #[derive(Clone, Copy, Debug)]
 pub struct WindowOptions<'a> {
@@ -348,4 +393,46 @@ pub struct WindowOptions<'a> {
     pub min_size: (u32, u32),
     /// Which presenters it may use.
     pub compose: Compose,
+    /// The handler draws the title bar (TD-0009 A5.5): the client area takes the caption's place,
+    /// the sides and bottom keep the system's resize borders, and [`Handler::hit_test`] says
+    /// where the caption and its buttons are.
+    pub custom_frame: bool,
+    /// Where the window was last closed ([`WindowCx::placement`]): it opens there again if a
+    /// 100 × 52 epx strip of its title bar would lie in a monitor's work area, scaled if that
+    /// monitor's DPI changed, and maximized if it was. Otherwise, or `None`, at `size` where
+    /// Windows puts it (TD-0009 A5.5).
+    pub placement: Option<WindowPlacement>,
+}
+
+/// A main window's last normal-state rectangle and whether it was maximized (TD-0009 A5.3,
+/// A5.5): the rectangle the window tracks from `WM_WINDOWPOSCHANGED` in screen coordinates,
+/// physical pixels at `dpi`, never `rcNormalPosition`, which is in workspace coordinates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WindowPlacement {
+    /// Left, top, right, bottom: the window's rectangle, its frame included.
+    pub normal: [i32; 4],
+    pub maximized: bool,
+    pub dpi: u16,
+}
+
+/// Shows a modal error message with an OK button and no owner, for a GUI that can't start
+/// (TD-0009 A5.10 item 9: no DirectWrite). Returns once the user dismisses it; does nothing if
+/// a string holds a NUL.
+pub fn error_box(title: &str, text: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    let (Ok(title), Ok(text)) = (
+        crate::wide::WideCString::new(title),
+        crate::wide::WideCString::new(text),
+    ) else {
+        return;
+    };
+    // SAFETY: both strings are NUL-terminated and outlive the call; no owner window is allowed.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        )
+    };
 }

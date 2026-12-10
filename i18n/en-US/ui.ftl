@@ -171,3 +171,7 @@ a11y-listed = { $count ->
    *[other] { $count } items listed
 }
 a11y-hold-released = Released early. Nothing was changed.
+
+## The app shell (TD-0009 A5.4): the target pill while discovery runs.
+
+ui-target-detecting = Looking for Windows installations…

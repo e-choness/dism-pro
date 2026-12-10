@@ -18,6 +18,9 @@
 //! spoken (`crossing`), within its step (`suppressed`), and with all eight slots taken
 //! (`eight_jobs`).
 //!
+//! `shell::engine_drain` (TD-0009 A5.7 U27, roadmap 3.2 slice 5a): one wake's drain of the bridge's
+//! outbox into the app, ten state events and 10,000 coalesced progress reports.
+//!
 //! C1: `docker compose run --rm bench-gate` fails when a count is more than 5 % over
 //! `benches/baseline.json`; `bench-gate -- --update` rewrites that file from the run.
 
@@ -33,13 +36,22 @@ use std::hint::black_box;
 use apps::{Apps, NAME, ROWS, SEARCHED, SIZE};
 use dpro_app::{
     announce::{Announcement, Announcer},
+    app::{App, Effect, Msg},
+    engine::{EngineEvent, Facts, Outbox, TargetKey, TargetRow},
     palette::{PaletteEntry, Score, rank},
+    prefs::UiState,
     table::{
         Cell, ColumnId, FilterIndex, Order, Pick, Query, RowKey, RowMap, RowSource, SortKeys,
         TableModel,
     },
 };
-use dpro_core::{id::JobId, progress::Progress, units::UnixMillis};
+use dpro_core::{
+    id::{JobId, TargetId},
+    plan::OsBuild,
+    progress::Progress,
+    target::Target,
+    units::UnixMillis,
+};
 use gungraun::{
     Callgrind, LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main,
 };
@@ -329,6 +341,83 @@ library_benchmark_group!(name = announce, benchmarks = progress_event);
 
 // ---- end announce ------------------------------------------------------------------------------
 
+// ---- shell (TD-0009 A5.7 U27, roadmap 3.2 slice 5a) --------------------------------------------
+
+/// U27: what the UI thread does with one wake. The bridge queued ten state events (a target's
+/// facts each) and 10,000 progress reports for one job, which the outbox coalesced to the latest;
+/// one drain takes them all into the app.
+struct Drain {
+    outbox: Outbox,
+    app: App,
+    fx: Vec<Effect>,
+    events: Vec<EngineEvent>,
+}
+
+fn queued() -> Drain {
+    let row = |n: u16| TargetRow {
+        key: TargetKey(n),
+        target: Target::OfflineInstall {
+            root: std::path::PathBuf::from(format!(
+                "{}:\\",
+                char::from(b'D' + u8::try_from(n).unwrap())
+            )),
+            windows_dir: std::path::PathBuf::from("Windows"),
+        },
+        facts: None,
+        readable: true,
+    };
+    let mut app = App::new(UiState::default(), false);
+    let mut fx = Vec::with_capacity(16);
+    app.update(
+        Msg::Engine(EngineEvent::Targets {
+            rows: (0..10).map(row).collect(),
+            requested: None,
+        }),
+        &mut fx,
+    );
+    fx.clear();
+    let outbox = Outbox::default();
+    for n in 0..10 {
+        outbox.push(EngineEvent::Facts(
+            TargetKey(n),
+            Facts {
+                id: TargetId([7; 16]),
+                build: OsBuild {
+                    major: 10,
+                    minor: 0,
+                    build: 26100,
+                    revision: 2033,
+                },
+                edition: "Professional".into(),
+            },
+        ));
+    }
+    let job = JobId::from_parts(UnixMillis(1_700_000_000_000), 1);
+    for done in 0..10_000 {
+        outbox.progress(job, done, 10_000);
+    }
+    Drain {
+        outbox,
+        app,
+        fx,
+        events: Vec::with_capacity(32),
+    }
+}
+
+#[library_benchmark]
+#[bench::progress_10k(setup = queued)]
+fn engine_drain(mut d: Drain) -> Drain {
+    d.outbox.drain(&mut d.events);
+    for event in d.events.drain(..) {
+        d.app.update(Msg::Engine(black_box(event)), &mut d.fx);
+    }
+    d
+}
+
+library_benchmark_group!(name = shell, benchmarks = engine_drain);
+
+// ---- end shell ---------------------------------------------------------------------------------
+
 library_benchmark_group!(name = palette_1000, benchmarks = keystroke);
 library_benchmark_group!(
     name = table_100k,
@@ -346,5 +435,5 @@ library_benchmark_group!(
 main!(
     // Instruction counts only: the cache simulation would slow every run for metrics nothing gates.
     config = LibraryBenchmarkConfig::default().tool(Callgrind::with_args(["--cache-sim=no"]));
-    library_benchmark_groups = palette_1000, table_100k, announce
+    library_benchmark_groups = palette_1000, table_100k, announce, shell
 );

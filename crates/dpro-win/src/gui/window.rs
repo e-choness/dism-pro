@@ -38,8 +38,8 @@ use windows::Win32::UI::Accessibility::{IRawElementProviderSimple, UiaReturnRawE
 use windows_sys::{
     Win32::{
         Foundation::{
-            ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, RECT,
-            WPARAM,
+            ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT,
+            RECT, WPARAM,
         },
         Graphics::{
             Dwm::{
@@ -49,7 +49,8 @@ use windows_sys::{
             Gdi::{
                 BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CreateCompatibleDC,
                 CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, GdiFlush,
-                HBITMAP, HDC, HGDIOBJ, InvalidateRect, PAINTSTRUCT, SRCCOPY, SelectObject,
+                HBITMAP, HDC, HGDIOBJ, InvalidateRect, PAINTSTRUCT, SRCCOPY, ScreenToClient,
+                SelectObject,
             },
         },
         System::{
@@ -63,28 +64,36 @@ use windows_sys::{
             },
         },
         UI::{
-            HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow},
+            HiDpi::{
+                AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi,
+            },
             Input::KeyboardAndMouse::{
                 GetDoubleClickTime, GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE,
-                TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+                TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_LWIN, VK_MENU,
+                VK_RWIN, VK_SHIFT,
             },
             WindowsAndMessaging::{
-                CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE,
-                DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect,
-                GetMessageTime, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, HCURSOR,
-                HTCLIENT, IDC_ARROW, IDC_IBEAM, IDC_SIZEWE, KillTimer, LoadCursorW, MINMAXINFO,
-                MSG, PBT_POWERSETTINGCHANGE, PostQuitMessage, RegisterClassExW, SIZE_MINIMIZED,
-                SM_CXDOUBLECLK, SM_CYDOUBLECLK, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE,
-                SWP_NOZORDER, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-                TranslateMessage, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CREATE, WM_DESTROY,
-                WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
-                WM_GETOBJECT, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-                WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE,
-                WM_NCDESTROY, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_SETCURSOR,
-                WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_SYSKEYDOWN,
-                WM_SYSKEYUP, WM_THEMECHANGED, WM_TIMECHANGE, WM_TIMER, WM_WTSSESSION_CHANGE,
-                WM_XBUTTONDOWN, WNDCLASS_STYLES, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
-                WS_OVERLAPPEDWINDOW,
+                CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW, DBT_DEVICEARRIVAL,
+                DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_VOLUME, DEV_BROADCAST_HDR,
+                DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DestroyWindow, DispatchMessageW,
+                GWLP_USERDATA, GetClientRect, GetMessageTime, GetMessageW, GetSystemMetrics,
+                GetWindowLongPtrW, HCURSOR, HTCAPTION, HTCLIENT, HTCLOSE, HTMAXBUTTON, HTMINBUTTON,
+                HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_IBEAM, IDC_SIZEWE, IsZoomed,
+                KillTimer, LoadCursorW, MINMAXINFO, MSG, NCCALCSIZE_PARAMS, PBT_POWERSETTINGCHANGE,
+                PostMessageW, PostQuitMessage, RegisterClassExW, SC_MAXIMIZE, SC_MINIMIZE,
+                SC_RESTORE, SIZE_MINIMIZED, SM_CXDOUBLECLK, SM_CXPADDEDBORDER, SM_CYDOUBLECLK,
+                SM_CYFRAME, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos,
+                ShowWindow, TranslateMessage, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CREATE,
+                WM_DESTROY, WM_DEVICECHANGE, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED,
+                WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+                WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST,
+                WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSEMOVE, WM_PAINT,
+                WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE,
+                WM_SIZE, WM_SYSCOLORCHANGE, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP,
+                WM_THEMECHANGED, WM_TIMECHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN,
+                WNDCLASS_STYLES, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW,
             },
         },
     },
@@ -92,8 +101,8 @@ use windows_sys::{
 };
 
 use super::{
-    Backdrop, Cursor, Event, Frame, Handler, Mods, PointPx, PopupKind, Presenter, Realized, RectPx,
-    SizePx, Surface, WindowOptions,
+    Backdrop, Cursor, Event, Frame, Handler, Mods, NcHit, PointPx, PopupKind, Presenter, Realized,
+    RectPx, SizePx, Surface, WindowCmd, WindowOptions, WindowPlacement,
     a11y::{Initial, Realizing, Requests, ToUiThread, WM_APP_A11Y, WM_APP_REALIZE},
     clipboard,
     compose::{Composer, Device, Gpu, Rects, after_loss},
@@ -126,6 +135,19 @@ const BASE_DPI: u32 = 96;
 /// `WinUser.h`'s value; windows-sys files it under `Win32_UI_Controls`, a large feature for one
 /// constant.
 const WM_MOUSELEAVE: u32 = 0x02A3;
+/// `WinUser.h`'s value, filed with [`WM_MOUSELEAVE`].
+const WM_NCMOUSELEAVE: u32 = 0x02A2;
+/// `WM_APPCOMMAND`: a command key or button, such as the mouse's back button.
+const WM_APPCOMMAND: u32 = 0x0319;
+/// `APPCOMMAND_BROWSER_BACKWARD` and `_FORWARD`, in `WM_APPCOMMAND`'s high word.
+const APPCOMMAND_BROWSER_BACKWARD: usize = 1;
+const APPCOMMAND_BROWSER_FORWARD: usize = 2;
+/// `WM_WINDOWPOSCHANGED`: the window moved or was sized.
+const WM_WINDOWPOSCHANGED: u32 = 0x0047;
+/// `WM_QUERYENDSESSION`: may the session end?
+const WM_QUERYENDSESSION: u32 = 0x0011;
+/// `WM_ENDSESSION`: the session ends (`wParam` TRUE) or doesn't.
+const WM_ENDSESSION: u32 = 0x0016;
 
 /// `uxtheme.h`'s `MARGINS`, which windows-sys also files under `Win32_UI_Controls`.
 #[repr(C)]
@@ -148,6 +170,8 @@ unsafe extern "system" {
 pub struct Window {
     hwnd: HWND,
     life: Rc<Cell<Life>>,
+    /// It opens maximized: its saved placement was ([`WindowOptions::placement`]).
+    maximize: bool,
     /// Tests: one test's windows at a time.
     #[cfg(test)]
     _serial: serial::Serial,
@@ -264,14 +288,18 @@ impl Window {
             hardware: gpu.as_ref().is_some_and(|g| !g.warp()),
             device_lost: false,
         };
-        let state = Box::into_raw(Box::new(State::new(
-            handler,
-            presenter,
-            options.min_size,
-            system_dpi,
-            Rc::clone(&life),
-        )));
-        let (w, h) = outer_size(options.size, system_dpi);
+        let custom = options.custom_frame;
+        let state = Box::into_raw(Box::new(State {
+            custom_frame: custom,
+            ..State::new(
+                handler,
+                presenter,
+                options.min_size,
+                system_dpi,
+                Rc::clone(&life),
+            )
+        }));
+        let (w, h) = outer_size(options.size, system_dpi, custom);
         let ex_style = if composed {
             WS_EX_NOREDIRECTIONBITMAP
         } else {
@@ -303,30 +331,18 @@ impl Window {
             }
             return Err(error.into());
         }
-        let window = Self {
+        let mut window = Self {
             hwnd,
             life,
+            maximize: false,
             #[cfg(test)]
             _serial: serial,
         };
-        // SAFETY: hwnd is live.
-        let dpi = unsafe { GetDpiForWindow(hwnd) };
-        if dpi != 0 && dpi != system_dpi {
-            // It opened on a monitor whose scale isn't the primary's.
-            let (w, h) = outer_size(options.size, dpi);
-            // SAFETY: hwnd is live; WM_SIZE comes back through the procedure.
-            unsafe {
-                SetWindowPos(
-                    hwnd,
-                    null_mut(),
-                    0,
-                    0,
-                    w,
-                    h,
-                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            };
-        }
+        let maximize = place(hwnd, options, system_dpi);
+        frame_changed(hwnd, custom);
+        // SAFETY: hwnd is this thread's window of our class.
+        unsafe { with_state(hwnd, |s| s.track_normal(hwnd)) };
+        window.maximize = maximize;
         // WM_SIZE may not have come during creation.
         // SAFETY: hwnd is this thread's window of our class.
         unsafe { with_state(hwnd, |s| s.sync_size(hwnd)) };
@@ -361,11 +377,18 @@ impl Window {
         Ok(Made::Window(window))
     }
 
-    /// Shows the window; its first frame paints once the loop runs.
+    /// Shows the window, maximized if its saved placement was; its first frame paints once the
+    /// loop runs.
     pub fn show(&self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWMAXIMIZED;
         if self.life.get() == Life::Alive {
+            let how = if self.maximize {
+                SW_SHOWMAXIMIZED
+            } else {
+                SW_SHOWNORMAL
+            };
             // SAFETY: hwnd is live.
-            unsafe { ShowWindow(self.hwnd, SW_SHOWNORMAL) };
+            unsafe { ShowWindow(self.hwnd, how) };
         }
     }
 
@@ -529,6 +552,67 @@ impl WindowCx<'_> {
         self.state.close.set(true);
     }
 
+    /// Does what a caption button does (TD-0009 A5.5), once the handler returns: posted, so the
+    /// window's answer (its size, [`Event::Close`]) reaches the handler as events of their own.
+    pub fn window_cmd(&mut self, cmd: WindowCmd) {
+        let command = |sc: u32| (WM_SYSCOMMAND, WPARAM::try_from(sc).unwrap_or(0));
+        let (msg, wp) = match cmd {
+            WindowCmd::Minimize => command(SC_MINIMIZE),
+            WindowCmd::ToggleMaximize if self.is_maximized() => command(SC_RESTORE),
+            WindowCmd::ToggleMaximize => command(SC_MAXIMIZE),
+            WindowCmd::Close => (WM_CLOSE, 0),
+        };
+        // SAFETY: hwnd is live; the message comes back through the loop.
+        unsafe { PostMessageW(self.hwnd, msg, wp, 0) };
+    }
+
+    /// Sets the reason Windows shows for not ending the session while a job runs, or clears it
+    /// (`None`), through `ShutdownBlockReasonCreate` and `ShutdownBlockReasonDestroy`; meanwhile
+    /// `WM_QUERYENDSESSION` is answered FALSE (TD-0009 A5.5). Reasons should be short.
+    pub fn block_shutdown(&mut self, reason: Option<&str>) {
+        use windows_sys::Win32::System::Shutdown::{
+            ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy,
+        };
+        match reason {
+            Some(reason) => {
+                let wide: Vec<u16> = reason.encode_utf16().chain([0]).collect();
+                // SAFETY: hwnd is live and ours; wide is NUL-terminated and outlives the call.
+                unsafe { ShutdownBlockReasonCreate(self.hwnd, wide.as_ptr()) };
+                self.state.shutdown_blocked.set(true);
+            }
+            None => {
+                if self.state.shutdown_blocked.replace(false) {
+                    // SAFETY: hwnd is live and ours.
+                    unsafe { ShutdownBlockReasonDestroy(self.hwnd) };
+                }
+            }
+        }
+    }
+
+    /// Whether a shutdown block reason is set ([`block_shutdown`](Self::block_shutdown)).
+    #[must_use]
+    pub fn shutdown_blocked(&self) -> bool {
+        self.state.shutdown_blocked.get()
+    }
+
+    /// Whether the main window is maximized, for its Maximize button's Restore look.
+    #[must_use]
+    pub fn is_maximized(&self) -> bool {
+        // SAFETY: hwnd is live.
+        unsafe { IsZoomed(self.hwnd) != 0 }
+    }
+
+    /// The main window's placement now: its last normal rectangle, whether it's maximized, and
+    /// its DPI. Saved at close, it's where [`WindowOptions::placement`] opens it next time.
+    #[must_use]
+    pub fn placement(&self) -> WindowPlacement {
+        WindowPlacement {
+            normal: self.state.normal.get(),
+            maximized: self.is_maximized(),
+            dpi: u16::try_from(self.state.dpi.get()).unwrap_or(96),
+        }
+    }
+
     /// The main window's DPI; 96 is 100 %.
     #[must_use]
     pub fn dpi(&self) -> u32 {
@@ -643,6 +727,18 @@ struct State {
     cursors: [HCURSOR; 3],
     /// The handler asked to close.
     close: Cell<bool>,
+    /// The handler draws the title bar ([`WindowOptions::custom_frame`]); never a popup.
+    custom_frame: bool,
+    /// The last normal-state window rectangle, in screen pixels (TD-0009 A5.5): what
+    /// [`WindowCx::placement`] saves. A main window's alone.
+    normal: Cell<[i32; 4]>,
+    /// A shutdown block reason is set ([`WindowCx::block_shutdown`]): `WM_QUERYENDSESSION` is
+    /// answered FALSE meanwhile. A main window's alone.
+    shutdown_blocked: Cell<bool>,
+    /// `TrackMouseEvent` will send `WM_NCMOUSELEAVE`: the pointer came over a caption button.
+    nc_tracking: Cell<bool>,
+    /// The handler last heard the pointer over a caption button.
+    nc_over: Cell<bool>,
     /// `TrackMouseEvent` will send `WM_MOUSELEAVE`.
     tracking: Cell<bool>,
     /// The primary button is down, and the window holds the pointer.
@@ -797,6 +893,11 @@ impl State {
                 ]
             },
             close: Cell::new(false),
+            custom_frame: false,
+            normal: Cell::new([0; 4]),
+            shutdown_blocked: Cell::new(false),
+            nc_tracking: Cell::new(false),
+            nc_over: Cell::new(false),
             tracking: Cell::new(false),
             pressed: Cell::new(false),
             a11y: RefCell::new(None),
@@ -828,6 +929,9 @@ impl State {
         };
         if let Some(result) = own {
             return result;
+        }
+        if let Some(result) = self.frame_message(hwnd, msg, wp, lp) {
+            return Some(result);
         }
         match msg {
             WM_CREATE => {
@@ -885,7 +989,7 @@ impl State {
                 };
             }
             WM_GETMINMAXINFO => {
-                let (w, h) = outer_size(self.min_size, self.dpi.get());
+                let (w, h) = outer_size(self.min_size, self.dpi.get(), self.custom_frame);
                 // SAFETY: for WM_GETMINMAXINFO, lp points to the MINMAXINFO to fill.
                 let info = unsafe { &mut *(lp as *mut MINMAXINFO) };
                 info.ptMinTrackSize.x = w;
@@ -957,6 +1061,104 @@ impl State {
     fn woken(&self, hwnd: HWND) {
         self.wakes.clear();
         self.send(hwnd, Event::Wake);
+    }
+
+    /// The custom frame's messages, as [`handle`](Self::handle) answers them: `None` for
+    /// any other message.
+    fn frame_message(&self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        match msg {
+            WM_NCCALCSIZE if self.custom_frame && wp != 0 => Some(nc_calc_size(hwnd, wp, lp)),
+            WM_NCHITTEST if self.custom_frame => Some(self.nc_hit_test(hwnd, wp, lp)),
+            _ => None,
+        }
+    }
+
+    /// `WM_NCHITTEST` for a custom frame (TD-0009 A5.5): the system's answer on the sides and
+    /// bottom; the top resize border while not maximized; elsewhere the handler's
+    /// [`hit_test`](Handler::hit_test), or the client's while the handler is busy.
+    fn nc_hit_test(&self, hwnd: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        // SAFETY: default handling, with the arguments we were given.
+        let system = unsafe { DefWindowProcW(hwnd, WM_NCHITTEST, wp, lp) };
+        if system != hit_code(HTCLIENT) {
+            return system;
+        }
+        let p = client_point(hwnd, lp);
+        // SAFETY: hwnd is live.
+        if unsafe { IsZoomed(hwnd) } == 0 {
+            let border = resize_border(hwnd);
+            if p.y < border {
+                let width = i32::try_from(self.size.get().w).unwrap_or(i32::MAX);
+                return hit_code(if p.x < border {
+                    HTTOPLEFT
+                } else if p.x >= width.saturating_sub(border) {
+                    HTTOPRIGHT
+                } else {
+                    HTTOP
+                });
+            }
+        }
+        let hit = self
+            .handler
+            .try_borrow()
+            .map_or(NcHit::Client, |h| h.hit_test(p));
+        hit_code(match hit {
+            NcHit::Client => HTCLIENT,
+            NcHit::Caption => HTCAPTION,
+            NcHit::Minimize => HTMINBUTTON,
+            NcHit::Maximize => HTMAXBUTTON,
+            NcHit::Close => HTCLOSE,
+        })
+    }
+
+    /// A non-client message over a custom frame's caption button (`HTMINBUTTON`, `HTMAXBUTTON`,
+    /// `HTCLOSE`), as the client's pointer input: the handler shows the hover and press, and its
+    /// button's click does what the button does. Not passed to `DefWindowProc`, which would draw
+    /// and track the classic buttons. `None` for any other.
+    fn nc_button(&self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        let code = u32::try_from(wp).ok()?;
+        if !self.custom_frame || !matches!(code, HTMINBUTTON | HTMAXBUTTON | HTCLOSE) {
+            return None;
+        }
+        let at = client_point(hwnd, lp);
+        match msg {
+            WM_NCMOUSEMOVE => {
+                if !self.nc_tracking.get() {
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: u32::try_from(size_of::<TRACKMOUSEEVENT>()).unwrap_or(0),
+                        dwFlags: TME_LEAVE | TME_NONCLIENT,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    // SAFETY: track is a live local naming this window.
+                    let ok = unsafe { TrackMouseEvent(&raw mut track) };
+                    self.nc_tracking.set(ok != 0);
+                }
+                self.nc_over.set(true);
+                self.send(hwnd, Event::PointerMove(at));
+            }
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
+                // As WM_LBUTTONDOWN: held until the button goes up, which then comes as
+                // WM_LBUTTONUP.
+                self.pressed.set(true);
+                // SAFETY: hwnd is live; WM_CAPTURECHANGED goes to the window losing the capture.
+                unsafe { SetCapture(hwnd) };
+                let mods = mods();
+                self.send(
+                    hwnd,
+                    Event::PointerDown {
+                        at,
+                        mods,
+                        double: false,
+                    },
+                );
+            }
+            // Only without the capture, which the press took.
+            WM_NCLBUTTONUP => {
+                self.send(hwnd, Event::PointerUp(at));
+            }
+            _ => return None,
+        }
+        Some(0)
     }
 
     /// `WM_DESTROY`: unsubscribes, lets UI Automation go, and ends the loop. Windows has destroyed
@@ -1105,9 +1307,79 @@ impl State {
                     return None;
                 }
             }
+            WM_NCMOUSEMOVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK | WM_NCLBUTTONUP => {
+                let used = self.nc_button(hwnd, msg, wp, lp);
+                // Off the caption buttons onto the caption: still non-client, so no leave comes.
+                if used.is_none() && msg == WM_NCMOUSEMOVE && self.nc_over.replace(false) {
+                    self.send(hwnd, Event::PointerLeave);
+                }
+                return used;
+            }
+            WM_APPCOMMAND | WM_DEVICECHANGE | WM_WINDOWPOSCHANGED | WM_QUERYENDSESSION
+            | WM_ENDSESSION => {
+                return self.device(hwnd, msg, wp, lp);
+            }
+            WM_NCMOUSELEAVE => {
+                self.nc_tracking.set(false);
+                if self.nc_over.replace(false) && !self.pressed.get() {
+                    self.send(hwnd, Event::PointerLeave);
+                }
+                return None;
+            }
             _ => return None,
         }
         Some(0)
+    }
+
+    /// `WM_APPCOMMAND` (the mouse's back and forward buttons), `WM_DEVICECHANGE` (a volume came
+    /// or went) and `WM_WINDOWPOSCHANGED` (the normal rectangle to save): the last two the main
+    /// window's alone. `WM_WINDOWPOSCHANGED` goes on to `DefWindowProc`, which sends `WM_SIZE`.
+    /// `WM_QUERYENDSESSION` is FALSE while a shutdown block is set, and `WM_ENDSESSION` then tells
+    /// the handler ([`Event::EndSession`]).
+    fn device(&self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        if msg == WM_QUERYENDSESSION {
+            // FALSE while a job runs (TD-0009 A5.5): Windows shows the block's reason.
+            return Some(LRESULT::from(!self.shutdown_blocked.get()));
+        }
+        if msg == WM_ENDSESSION {
+            if wp != 0 && self.kind == Kind::Main && self.shutdown_blocked.get() {
+                self.send(hwnd, Event::EndSession);
+            }
+            return Some(0);
+        }
+        if msg == WM_WINDOWPOSCHANGED {
+            if self.kind == Kind::Main {
+                self.track_normal(hwnd);
+            }
+            return None;
+        }
+        if msg == WM_APPCOMMAND {
+            let back = browser_history(lp)?;
+            return (self.send(hwnd, Event::History(back)) == Some(true)).then_some(1);
+        }
+        if self.kind == Kind::Main && volume_changed(wp, lp) {
+            self.send(hwnd, Event::Volumes);
+        }
+        None
+    }
+
+    /// Keeps the window's rectangle while it's neither minimized nor maximized.
+    fn track_normal(&self, hwnd: HWND) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic};
+        // SAFETY: hwnd is live.
+        if unsafe { IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 } {
+            return;
+        }
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: hwnd is live; r is a valid out pointer.
+        if unsafe { GetWindowRect(hwnd, &raw mut r) } != 0 {
+            self.normal.set([r.left, r.top, r.right, r.bottom]);
+        }
     }
 
     /// The character a `WM_CHAR` code unit completes: a surrogate pair's first half waits for its
@@ -1837,8 +2109,9 @@ impl Drop for Dib {
     }
 }
 
-/// The window size for a client area of `client` at 100 %, at `dpi`.
-fn outer_size(client: (u32, u32), dpi: u32) -> (i32, i32) {
+/// The window size for a client area of `client` at 100 %, at `dpi`. A custom frame's client
+/// area starts at the window's top: only the sides and bottom keep a border.
+fn outer_size(client: (u32, u32), dpi: u32, custom_frame: bool) -> (i32, i32) {
     let scale = |v: u32| i32::try_from(u64::from(v) * u64::from(dpi) / u64::from(BASE_DPI));
     let mut r = RECT {
         left: 0,
@@ -1848,10 +2121,188 @@ fn outer_size(client: (u32, u32), dpi: u32) -> (i32, i32) {
     };
     // SAFETY: r is a live local. On failure r stays the client area, which is close enough.
     unsafe { AdjustWindowRectExForDpi(&raw mut r, WS_OVERLAPPEDWINDOW, 0, 0, dpi) };
-    (
-        r.right.saturating_sub(r.left),
-        r.bottom.saturating_sub(r.top),
-    )
+    let top = if custom_frame { 0 } else { r.top };
+    (r.right.saturating_sub(r.left), r.bottom.saturating_sub(top))
+}
+
+/// Has a new custom-frame window's frame recalculated (Custom Window Frame Using DWM):
+/// `WM_NCCALCSIZE`, then `WM_SIZE`, come back through the procedure. Nothing for a system frame.
+fn frame_changed(hwnd: HWND, custom: bool) {
+    if !custom {
+        return;
+    }
+    // SAFETY: hwnd is live.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    };
+}
+
+/// `WM_NCCALCSIZE` with wParam TRUE, for a custom frame (TD-0009 A5.5): the system's client
+/// rectangle with its top put back to the window's, so the sides and bottom keep their resize
+/// borders and the caption is the handler's. Maximized, the window reaches past the monitor by
+/// the resize border, so the top is inset by that much.
+fn nc_calc_size(hwnd: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let params = lp as *mut NCCALCSIZE_PARAMS;
+    // SAFETY: for WM_NCCALCSIZE with wParam TRUE, lp points to the NCCALCSIZE_PARAMS whose first
+    // rectangle is the proposed window rectangle, ours to change during the message.
+    let top = unsafe { (*params).rgrc[0].top };
+    // SAFETY: default handling, with the arguments we were given.
+    let result = unsafe { DefWindowProcW(hwnd, WM_NCCALCSIZE, wp, lp) };
+    // SAFETY: hwnd is live.
+    let inset = if unsafe { IsZoomed(hwnd) } != 0 {
+        resize_border(hwnd)
+    } else {
+        0
+    };
+    // SAFETY: as above; DefWindowProcW wrote the client rectangle there.
+    unsafe { (*params).rgrc[0].top = top.saturating_add(inset) };
+    result
+}
+
+/// The resize border's thickness at the window's DPI, in pixels: the frame and its padding
+/// (`SM_CYFRAME + SM_CXPADDEDBORDER`), which a maximized window reaches past the monitor by.
+fn resize_border(hwnd: HWND) -> i32 {
+    // SAFETY: hwnd is live; 0 if it isn't.
+    let dpi = match unsafe { GetDpiForWindow(hwnd) } {
+        0 => BASE_DPI,
+        dpi => dpi,
+    };
+    // SAFETY: no preconditions; 0 for an index the system doesn't know.
+    unsafe {
+        GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+    }
+}
+
+/// A non-client message's point (screen coordinates, signed: `GET_X_LPARAM`) in `hwnd`'s client
+/// area.
+fn client_point(hwnd: HWND, lp: LPARAM) -> PointPx {
+    let mut p = POINT {
+        x: signed(low(lp)),
+        y: signed(high(lp)),
+    };
+    // SAFETY: hwnd is live; p is a live local. On failure p stays the screen point.
+    unsafe { ScreenToClient(hwnd, &raw mut p) };
+    PointPx { x: p.x, y: p.y }
+}
+
+/// A hit-test code as `WM_NCHITTEST`'s result.
+fn hit_code(code: u32) -> LRESULT {
+    LRESULT::try_from(code).unwrap_or(0)
+}
+
+/// Sizes a new window for its monitor's DPI, then moves it to its saved placement if that's on
+/// screen. Returns whether it should open maximized.
+fn place(hwnd: HWND, options: &WindowOptions<'_>, system_dpi: u32) -> bool {
+    // SAFETY: hwnd is live.
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi != 0 && dpi != system_dpi {
+        // It opened on a monitor whose scale isn't the primary's.
+        let (w, h) = outer_size(options.size, dpi, options.custom_frame);
+        let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+        // SAFETY: hwnd is live; WM_SIZE comes back through the procedure.
+        unsafe { SetWindowPos(hwnd, null_mut(), 0, 0, w, h, flags) };
+    }
+    options
+        .placement
+        .is_some_and(|p| restore(hwnd, p) && p.maximized)
+}
+
+/// Moves a new window to `p`'s rectangle if a 100 × 52 epx strip of its title bar lies in the
+/// work area of the monitor there, then scales its size if that monitor's DPI isn't `p.dpi`
+/// (TD-0009 A5.5). Returns whether it moved; a placement off every monitor is ignored.
+fn restore(hwnd: HWND, p: WindowPlacement) -> bool {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect,
+    };
+    let [left, top, right, bottom] = p.normal;
+    let (w, h) = (right.saturating_sub(left), bottom.saturating_sub(top));
+    if w <= 0 || h <= 0 || p.dpi == 0 {
+        return false;
+    }
+    let rect = RECT {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    // SAFETY: rect is valid for the call.
+    let monitor = unsafe { MonitorFromRect(&raw const rect, MONITOR_DEFAULTTONULL) };
+    if monitor.is_null() {
+        return false;
+    }
+    let mut info = MONITORINFO {
+        cbSize: u32::try_from(size_of::<MONITORINFO>()).unwrap_or(0),
+        rcMonitor: rect,
+        rcWork: rect,
+        dwFlags: 0,
+    };
+    // SAFETY: monitor is a live handle, and info's size is set.
+    if unsafe { GetMonitorInfoW(monitor, &raw mut info) } == 0 {
+        return false;
+    }
+    let work = info.rcWork;
+    if !bar_shows(
+        p.normal,
+        p.dpi,
+        [work.left, work.top, work.right, work.bottom],
+    ) {
+        return false;
+    }
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    // SAFETY: hwnd is live; WM_SIZE (and WM_DPICHANGED) come back through the procedure.
+    unsafe { SetWindowPos(hwnd, null_mut(), left, top, w, h, flags) };
+    // SAFETY: hwnd is live.
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi != 0 && dpi != u32::from(p.dpi) {
+        let scale =
+            |v: i32| i32::try_from(i64::from(v) * i64::from(dpi) / i64::from(p.dpi)).unwrap_or(v);
+        // SAFETY: as above.
+        unsafe { SetWindowPos(hwnd, null_mut(), left, top, scale(w), scale(h), flags) };
+    }
+    true
+}
+
+/// Whether a window at `normal`, in screen pixels at `dpi`, has a strip of its title bar 100 epx
+/// wide and 52 epx tall inside `work`.
+fn bar_shows(normal: [i32; 4], dpi: u16, work: [i32; 4]) -> bool {
+    let epx = |v: i64| v * i64::from(dpi) / 96;
+    let [left, top, right, _] = normal.map(i64::from);
+    let [wl, wt, wr, wb] = work.map(i64::from);
+    right.min(wr) - left.max(wl) >= epx(100) && top >= wt && top + epx(52) <= wb
+}
+
+/// Back (`true`) or Forward, if a `WM_APPCOMMAND` is `APPCOMMAND_BROWSER_BACKWARD` or `_FORWARD`.
+/// The window answers TRUE when the handler used it; otherwise `DefWindowProc` offers it to the
+/// parent.
+fn browser_history(lp: LPARAM) -> Option<bool> {
+    // GET_APPCOMMAND_LPARAM: the high word without the device bits (FAPPCOMMAND_MASK).
+    #[allow(clippy::cast_sign_loss, reason = "the bits of an LPARAM")]
+    match ((lp as usize) >> 16) & 0x0FFF {
+        APPCOMMAND_BROWSER_BACKWARD => Some(true),
+        APPCOMMAND_BROWSER_FORWARD => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether a `WM_DEVICECHANGE` is a volume's arrival or removal (`DBT_DEVTYP_VOLUME`).
+fn volume_changed(wp: WPARAM, lp: LPARAM) -> bool {
+    let event = u32::try_from(wp).unwrap_or(0);
+    if !matches!(event, DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE) || lp == 0 {
+        return false;
+    }
+    // SAFETY: for these two events lp points to a DEV_BROADCAST_HDR that starts the device's
+    // structure, readable during the message; its size is checked before its type is trusted.
+    let header = unsafe { &*(lp as *const DEV_BROADCAST_HDR) };
+    usize::try_from(header.dbch_size).unwrap_or(0) >= size_of::<DEV_BROADCAST_HDR>()
+        && header.dbch_devicetype == DBT_DEVTYP_VOLUME
 }
 
 /// The low word of an `LPARAM`, unsigned (`LOWORD`).
@@ -2031,6 +2482,14 @@ mod tests {
     }
 
     fn open_with(frames: u32, compose: Compose) -> (Window, Log, Rc<Cell<u32>>) {
+        open_placed(frames, compose, None)
+    }
+
+    fn open_placed(
+        frames: u32,
+        compose: Compose,
+        placement: Option<WindowPlacement>,
+    ) -> (Window, Log, Rc<Cell<u32>>) {
         let events = Rc::new(RefCell::new(Vec::new()));
         let paints = Rc::new(Cell::new(0));
         let handler = Recorder {
@@ -2043,6 +2502,8 @@ mod tests {
             size: (320, 200),
             min_size: (100, 100),
             compose,
+            custom_frame: false,
+            placement,
         };
         let window = Window::new(&options, Box::new(handler)).expect("a window");
         (window, events, paints)
@@ -2396,6 +2857,8 @@ mod tests {
             size: (200, 100),
             min_size: (100, 100),
             compose: Compose::Never,
+            custom_frame: false,
+            placement: None,
         };
         let window = Window::new(&options, Box::new(handler)).expect("a window");
         // UiaRootObjectId, as a UI Automation client's first request sends it.
@@ -2500,6 +2963,8 @@ mod tests {
             size: (200, 100),
             min_size: (100, 100),
             compose: Compose::Never,
+            custom_frame: false,
+            placement: None,
         };
         let window = Window::new(&options, Box::new(handler)).expect("a window");
         // Events before any client asked don't ask the handler for its tree.
@@ -2551,6 +3016,8 @@ mod tests {
             size: (200, 100),
             min_size: (100, 100),
             compose: Compose::Never,
+            custom_frame: false,
+            placement: None,
         };
         let window = Window::new(&options, Box::new(handler)).expect("a window");
         // An event before any client asked: the handler isn't asked, and the notice waits.
@@ -2723,6 +3190,8 @@ mod tests {
             size: (320, 200),
             min_size: (100, 100),
             compose: Compose::Never,
+            custom_frame: false,
+            placement: None,
         };
         let window = Window::new(&options, Box::new(Shaped(Rc::clone(&shape)))).expect("a window");
         let hwnd = window.hwnd;
@@ -2835,6 +3304,8 @@ mod tests {
             size: (320, 200),
             min_size: (100, 100),
             compose: Compose::Never,
+            custom_frame: false,
+            placement: None,
         };
         let window = Window::new(&options, Box::new(handler)).expect("a window");
         (window, log)
@@ -3013,9 +3484,13 @@ mod tests {
         };
         // Three wakes before the thread looks: one message.
         let other = waker.clone();
-        std::thread::spawn(move || (0..3).for_each(|_| other.wake()))
-            .join()
-            .expect("the waking thread");
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                other.wake();
+            }
+        })
+        .join()
+        .expect("the waking thread");
         pump_until(|| heard() > 0);
         std::thread::sleep(Duration::from_millis(30));
         pump_until(|| true);
@@ -3026,6 +3501,318 @@ mod tests {
             .expect("the waking thread");
         pump_until(|| heard() > 1);
         assert_eq!(heard(), 2);
+        drop(window);
+        pump_until(|| true);
+    }
+
+    /// A title bar 40 px high whose last 138 px are Minimize, Maximize and Close, 46 px each;
+    /// `Char('m')` toggles maximize through [`WindowCx::window_cmd`].
+    struct Framed {
+        events: Log,
+        width: Rc<Cell<i32>>,
+    }
+
+    impl Handler for Framed {
+        fn event(&mut self, event: Event, cx: &mut WindowCx<'_>) -> bool {
+            self.events.borrow_mut().push(event);
+            match event {
+                Event::Resize(size) => self.width.set(i32::try_from(size.w).unwrap_or(0)),
+                Event::Char('m') => cx.window_cmd(WindowCmd::ToggleMaximize),
+                Event::Close => cx.close(),
+                _ => {}
+            }
+            true
+        }
+
+        fn paint(&mut self, frame: &mut Frame<'_>) {
+            frame.pixels.fill(0xFF20_2020);
+        }
+
+        fn hit_test(&self, p: PointPx) -> NcHit {
+            let from_end = self.width.get() - p.x;
+            match (p.y < 40, from_end) {
+                (false, _) => NcHit::Client,
+                (true, 93..=138) => NcHit::Minimize,
+                (true, 47..=92) => NcHit::Maximize,
+                (true, 1..=46) => NcHit::Close,
+                (true, _) => NcHit::Caption,
+            }
+        }
+    }
+
+    /// TD-0009 A5.5's frame, as A5.9 lists it: the client area is the asked size with the
+    /// caption gone, `WM_NCHITTEST` answers 2, 8, 9, 20, 12, 13 and 14 at the caption, the
+    /// buttons and the top border, a caption button's hover, press and leave reach the handler,
+    /// and a volume's arrival is an event.
+    #[test]
+    fn a_custom_frame_gives_the_handler_the_caption_and_its_buttons() {
+        let events: Log = Rc::new(RefCell::new(Vec::new()));
+        let width = Rc::new(Cell::new(0));
+        let handler = Framed {
+            events: Rc::clone(&events),
+            width: Rc::clone(&width),
+        };
+        let options = WindowOptions {
+            title: "dpro-win custom frame test",
+            size: (320, 200),
+            min_size: (100, 100),
+            compose: Compose::Never,
+            custom_frame: true,
+            placement: None,
+        };
+        let window = Window::new(&options, Box::new(handler)).expect("a window");
+        let hwnd = window.hwnd;
+        // SAFETY: hwnd is live.
+        let dpi = unsafe { GetDpiForWindow(hwnd) }.max(1);
+        let scaled = |v: i32| v * i32::try_from(dpi).unwrap() / 96;
+        let mut client = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: hwnd is live; client is a live local.
+        unsafe { GetClientRect(hwnd, &raw mut client) };
+        assert_eq!((client.right, client.bottom), (scaled(320), scaled(200)));
+        assert_eq!(width.get(), scaled(320));
+
+        // The client's top is the window's: no caption above it.
+        let mut origin = POINT { x: 0, y: 0 };
+        // SAFETY: hwnd is live; origin is a live local.
+        unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &raw mut origin) };
+        let mut outer = client;
+        // SAFETY: hwnd is live; outer is a live local.
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &raw mut outer) };
+        assert_eq!(
+            origin.y, outer.top,
+            "the client area starts at the window's top"
+        );
+
+        let screen = |x: i32, y: i32| -> LPARAM {
+            let (x, y) = (origin.x + x, origin.y + y);
+            ((y & 0xFFFF) << 16 | (x & 0xFFFF)) as LPARAM
+        };
+        // SAFETY: a message to this test's live window.
+        let hit = |x: i32, y: i32| unsafe { SendMessageW(hwnd, WM_NCHITTEST, 0, screen(x, y)) };
+        let w = client.right;
+        let border = resize_border(hwnd);
+        assert!(border > 1, "a resize border: {border}");
+        assert_eq!(hit(60, 20), 2, "the caption");
+        assert_eq!(hit(w - 120, 20), 8, "Minimize");
+        assert_eq!(hit(w - 70, 20), 9, "Maximize");
+        assert_eq!(hit(w - 20, 20), 20, "Close");
+        assert_eq!(hit(60, 100), 1, "the page");
+        assert_eq!(hit(60, 0), 12, "the top border");
+        assert_eq!(hit(0, 0), 13, "the top left corner");
+        assert_eq!(hit(w - 1, 0), 14, "the top right corner");
+
+        // A caption button's hover, press and release; the caption beside it leaves.
+        let code = |c: u32| WPARAM::try_from(c).unwrap();
+        events.borrow_mut().clear();
+        // SAFETY: messages to this test's live window.
+        unsafe {
+            SendMessageW(hwnd, WM_NCMOUSEMOVE, code(HTMAXBUTTON), screen(w - 70, 20));
+            SendMessageW(hwnd, WM_NCMOUSEMOVE, code(HTCAPTION), screen(60, 20));
+            SendMessageW(hwnd, WM_NCLBUTTONDOWN, code(HTCLOSE), screen(w - 20, 20));
+            SendMessageW(hwnd, WM_LBUTTONUP, 0, ((20 << 16) | (w - 20)) as LPARAM);
+        }
+        let heard: Vec<Event> = events.borrow().clone();
+        assert_eq!(
+            heard,
+            [
+                Event::PointerMove(PointPx { x: w - 70, y: 20 }),
+                Event::PointerLeave,
+                Event::PointerDown {
+                    at: PointPx { x: w - 20, y: 20 },
+                    mods: mods(),
+                    double: false,
+                },
+                Event::PointerUp(PointPx { x: w - 20, y: 20 }),
+            ]
+        );
+
+        // Maximize and restore, posted by the handler.
+        window.show();
+        // SAFETY: messages to this test's live window.
+        unsafe { SendMessageW(hwnd, WM_CHAR, WPARAM::from(b'm'), 0) };
+        // SAFETY: hwnd is live.
+        pump_until(|| unsafe { IsZoomed(hwnd) } != 0);
+        // SAFETY: hwnd is live.
+        assert_ne!(unsafe { IsZoomed(hwnd) }, 0, "maximized");
+        // SAFETY: messages to this test's live window.
+        unsafe { SendMessageW(hwnd, WM_CHAR, WPARAM::from(b'm'), 0) };
+        // SAFETY: hwnd is live.
+        pump_until(|| unsafe { IsZoomed(hwnd) } == 0);
+        // SAFETY: hwnd is live.
+        assert_eq!(unsafe { IsZoomed(hwnd) }, 0, "restored");
+        drop(window);
+        pump_until(|| true);
+    }
+
+    /// A volume's arrival is an event (TD-0009 A5.5); a port's is not.
+    #[test]
+    fn a_volume_arriving_is_an_event_and_a_port_is_not() {
+        let (window, events, _) = open(0);
+        let hwnd = window.hwnd;
+        let code = |c: u32| WPARAM::try_from(c).unwrap();
+        // A volume arrives; a port's arrival is no volume's.
+        let mut header = DEV_BROADCAST_HDR {
+            dbch_size: u32::try_from(size_of::<DEV_BROADCAST_HDR>()).unwrap(),
+            dbch_devicetype: DBT_DEVTYP_VOLUME,
+            dbch_reserved: 0,
+        };
+        events.borrow_mut().clear();
+        // SAFETY: messages to this test's live window; header outlives them.
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_DEVICECHANGE,
+                code(DBT_DEVICEARRIVAL),
+                (&raw mut header) as LPARAM,
+            );
+            header.dbch_devicetype = windows_sys::Win32::UI::WindowsAndMessaging::DBT_DEVTYP_PORT;
+            SendMessageW(
+                hwnd,
+                WM_DEVICECHANGE,
+                code(DBT_DEVICEARRIVAL),
+                (&raw mut header) as LPARAM,
+            );
+        }
+        assert_eq!(events.borrow().as_slice(), [Event::Volumes]);
+        drop(window);
+        pump_until(|| true);
+    }
+
+    /// The mouse's back and forward buttons, as `WM_APPCOMMAND` brings them, are History events
+    /// (TD-0009 A5.4), answered TRUE when used; other commands go the default way.
+    #[test]
+    fn browser_back_and_forward_are_history_events() {
+        let (window, events, _) = open(0);
+        let hwnd = window.hwnd;
+        // The command in the high word, a mouse's (FAPPCOMMAND_MOUSE, 0x8000) as from XBUTTON1.
+        let command = |c: isize| (c | 0x8000) << 16;
+        events.borrow_mut().clear();
+        // SAFETY: messages to this test's live window.
+        let answers = unsafe {
+            [
+                SendMessageW(hwnd, WM_APPCOMMAND, hwnd as WPARAM, command(1)),
+                SendMessageW(hwnd, WM_APPCOMMAND, hwnd as WPARAM, command(2)),
+                // APPCOMMAND_VOLUME_MUTE: not ours.
+                SendMessageW(hwnd, WM_APPCOMMAND, hwnd as WPARAM, command(8)),
+            ]
+        };
+        assert_eq!(answers[..2], [1, 1]);
+        assert_eq!(
+            events.borrow().as_slice(),
+            [Event::History(true), Event::History(false)]
+        );
+        drop(window);
+        pump_until(|| true);
+    }
+
+    /// TD-0009 A5.5: while a shutdown block reason is set, `WM_QUERYENDSESSION` is answered FALSE
+    /// and a session that ends anyway is an `EndSession` event; cleared, the session may end.
+    #[test]
+    fn a_shutdown_block_refuses_the_end_of_the_session_until_cleared() {
+        let (window, events, _) = open(0);
+        let hwnd = window.hwnd;
+        let block = |reason: Option<&str>| {
+            // SAFETY: this test's window, on its thread.
+            unsafe {
+                with_state(hwnd, |state| {
+                    let mut cx = WindowCx {
+                        hwnd,
+                        state,
+                        surface: Surface::Main,
+                    };
+                    cx.block_shutdown(reason);
+                    cx.shutdown_blocked()
+                })
+            }
+        };
+        // SAFETY: messages to this test's live window.
+        let query = || unsafe { SendMessageW(hwnd, WM_QUERYENDSESSION, 0, 0) };
+        assert_eq!(query(), 1, "nothing blocks it");
+        assert_eq!(block(Some("A job is running")), Some(true));
+        assert_eq!(query(), 0, "a job runs");
+        events.borrow_mut().clear();
+        // SAFETY: as above.
+        unsafe { SendMessageW(hwnd, WM_ENDSESSION, 1, 0) };
+        assert_eq!(events.borrow().as_slice(), [Event::EndSession]);
+        assert_eq!(block(None), Some(false));
+        assert_eq!(query(), 1, "cleared");
+        events.borrow_mut().clear();
+        // SAFETY: as above.
+        unsafe { SendMessageW(hwnd, WM_ENDSESSION, 1, 0) };
+        assert!(events.borrow().is_empty(), "nothing to cancel");
+        drop(window);
+        pump_until(|| true);
+    }
+
+    /// TD-0009 A5.5: a saved placement is kept only if a 100 × 52 epx strip of the bar lies in
+    /// the work area.
+    #[test]
+    fn a_bar_shows_only_inside_the_work_area() {
+        let work = [0, 0, 1920, 1040];
+        assert!(bar_shows([100, 100, 900, 700], 96, work));
+        assert!(!bar_shows([100, -10, 900, 700], 96, work), "above the top");
+        assert!(
+            !bar_shows([100, 1000, 900, 1600], 96, work),
+            "below the bottom"
+        );
+        assert!(
+            !bar_shows([1850, 100, 2600, 700], 96, work),
+            "70 px on screen"
+        );
+        assert!(bar_shows([1820, 100, 2600, 700], 96, work));
+        assert!(
+            !bar_shows([1820, 100, 2600, 700], 192, work),
+            "100 epx is 200 px at 200 %"
+        );
+    }
+
+    /// TD-0009 A5.5: a window opens at its saved rectangle, tracks it while normal, and opens
+    /// maximized if it was; a rectangle off every monitor is ignored.
+    #[test]
+    fn a_saved_placement_is_where_it_opens_and_one_off_screen_is_not() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        let rect_of = |hwnd: HWND| {
+            let mut r = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            // SAFETY: a live test window; r is a valid out pointer.
+            unsafe { GetWindowRect(hwnd, &raw mut r) };
+            [r.left, r.top, r.right, r.bottom]
+        };
+        // SAFETY: no preconditions.
+        let dpi = u16::try_from(unsafe { GetDpiForSystem() }).unwrap();
+        let saved = WindowPlacement {
+            normal: [60, 60, 560, 460],
+            maximized: true,
+            dpi,
+        };
+        let (window, _, _) = open_placed(0, Compose::Never, Some(saved));
+        assert_eq!(rect_of(window.hwnd), saved.normal);
+        assert!(window.maximize, "it opens maximized, as it was");
+        // SAFETY: the test's live window, on this thread.
+        let tracked = unsafe { with_state(window.hwnd, |s| s.normal.get()) };
+        assert_eq!(tracked, Some(saved.normal));
+        drop(window);
+        pump_until(|| true);
+        let off = WindowPlacement {
+            normal: [-30_000, -30_000, -29_500, -29_600],
+            maximized: true,
+            dpi,
+        };
+        let (window, _, _) = open_placed(0, Compose::Never, Some(off));
+        assert_ne!(rect_of(window.hwnd), off.normal);
+        assert!(
+            !window.maximize,
+            "an ignored placement isn't maximized either"
+        );
         drop(window);
         pump_until(|| true);
     }

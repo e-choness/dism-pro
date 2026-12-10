@@ -2,7 +2,6 @@
 //! so DISM calls run inline on the main thread instead of through a `TargetActor`.
 
 use std::{
-    ffi::OsStr,
     fs::{self, File},
     path::{Path, PathBuf},
 };
@@ -15,7 +14,7 @@ use dpro_core::{
     cancel::CancelToken,
     health::LogFile,
     id::{JobId, TargetId},
-    plan::{Change, ChangeKind, OpDescriptor, OsBuild, PLAN_SCHEMA, Plan, PlanDoc, PlanSummary},
+    plan::{Change, ChangeKind, OsBuild, Plan},
     progress::Progress,
 };
 use dpro_engine::{
@@ -25,13 +24,14 @@ use dpro_engine::{
         self, logs,
         reboot::{self as reboot_mod, RealFiles},
     },
-    identity,
     job::{self, Applied, Backend, MonotonicClock, RunConfig},
     journal::{self, Begin, JobStatus, JournalWriter, Recovered},
-    ops::{self, DriverEntry, DriverSignature, FeatureEntry, PackageEntry, Probed},
+    ops::{self, DriverEntry, FeatureEntry, PackageEntry, Probed},
     paths,
     registry::{self, Hive, OfflineRegistry, OnlineRegistry, RegistryView},
     servicing,
+    target_spec::ResolveError,
+    undo::{self, UndoError, UndoRefusal, driver_entry, is_enabled},
 };
 use dpro_win::{
     console,
@@ -58,7 +58,7 @@ pub(crate) fn run(cli: &Cli, m: &Messages) -> Result<ExitCode, CliError> {
         Command::JournalList => journal_list(cli, m),
         Command::JournalShow(JournalRef::Id(job)) => {
             require_elevation()?; // the journal folder is admin-only
-            let target = Resolved::new(&cli.global.target)?;
+            let target = resolve(&cli.global.target)?;
             crate::journal_show(cli, m, &paths::journal_file(&target.volume_root, *job))
         }
         Command::Mcp { toolsets } => crate::agent::front::run(toolsets.as_deref()),
@@ -68,7 +68,7 @@ pub(crate) fn run(cli: &Cli, m: &Messages) -> Result<ExitCode, CliError> {
         }
         dism_command => {
             require_elevation()?;
-            let target = Resolved::new(&cli.global.target)?;
+            let target = resolve(&cli.global.target)?;
             // Read identity before DISM opens the image: offline hives can't be loaded twice.
             let (target_id, os_build) = target.identity();
             let cancel = CancelToken::new();
@@ -209,7 +209,7 @@ pub(crate) fn target_rows() -> Vec<TargetJson> {
 
 /// `reboot-reasons` (TD-0006 F-16). Online needs no elevation; offline hives do.
 fn reboot_reasons(cli: &Cli, m: &Messages) -> Result<ExitCode, CliError> {
-    let target = Resolved::new(&cli.global.target)?;
+    let target = resolve(&cli.global.target)?;
     if target.image_root.is_some() {
         require_elevation()?;
     }
@@ -238,7 +238,7 @@ fn reboot_reasons(cli: &Cli, m: &Messages) -> Result<ExitCode, CliError> {
 /// `journal list`: every journaled job on the target, oldest first.
 fn journal_list(cli: &Cli, m: &Messages) -> Result<ExitCode, CliError> {
     require_elevation()?; // the journal folder is admin-only
-    let target = Resolved::new(&cli.global.target)?;
+    let target = resolve(&cli.global.target)?;
     let dir = paths::journal_dir(&target.volume_root);
     let entries = journal::list(&dir).map_err(|e| CliError::io_at(&dir, &e))?;
     let rows = out::journal_rows(&entries);
@@ -279,7 +279,7 @@ fn journal_list(cli: &Cli, m: &Messages) -> Result<ExitCode, CliError> {
 /// irreversible, so it needs `--yes --allow-irreversible` or typing the count.
 fn purge(cli: &Cli, m: &Messages) -> Result<ExitCode, CliError> {
     require_elevation()?;
-    let target = Resolved::new(&cli.global.target)?;
+    let target = resolve(&cli.global.target)?;
     let (target_id, os_build) = target.identity();
     let plan = dpro_engine::purge::plan_purge(target_id, os_build, &target.volume_root)
         .map_err(|e| CliError::Failed(e.to_string()))?;
@@ -348,88 +348,28 @@ fn confirm(g: &crate::args::Global, plan: &Plan, m: &Messages) -> Option<ExitCod
     }
 }
 
-/// A `--target` resolved to concrete paths.
-pub(crate) struct Resolved {
-    /// Where the journal lives (`<volume>\ProgramData\DismPro`).
-    pub(crate) volume_root: PathBuf,
-    /// The image root DISM opens (`DISM_ONLINE_IMAGE` for the running OS).
-    pub(crate) image_root: Option<PathBuf>,
-    pub(crate) windows_dir: PathBuf,
+/// A `--target` resolved to concrete paths (moved to `dpro-engine`, TD-0009 A5.5).
+pub(crate) use dpro_engine::target_spec::Resolved;
+
+/// Resolves `sel`, with the CLI's usage error for a root that holds no Windows.
+pub(crate) fn resolve(sel: &TargetSel) -> Result<Resolved, CliError> {
+    Resolved::new(sel).map_err(|e| match e {
+        ResolveError::Os(e) => e.into(),
+        e @ ResolveError::NotWindows(_) => CliError::Usage(e.to_string()),
+    })
 }
 
-/// What a target's registry says about it.
-pub(crate) struct Facts {
-    pub(crate) target_id: TargetId,
-    pub(crate) os_build: OsBuild,
-    pub(crate) edition: Option<String>,
+/// What only the CLI and its agent tools read from a target.
+pub(crate) trait ResolvedExt {
+    fn servicing_stamp(&self) -> servicing::Stamp;
+    fn reboot_reasons(&self) -> Result<(Vec<dpro_core::health::RebootReason>, bool), CliError>;
 }
 
-impl Resolved {
-    pub(crate) fn new(sel: &TargetSel) -> Result<Self, CliError> {
-        Ok(match sel {
-            TargetSel::Online => {
-                let windows_dir = system::windows_directory()?;
-                let volume_root = windows_dir
-                    .parent()
-                    .map_or_else(|| PathBuf::from("C:\\"), Path::to_path_buf);
-                Self {
-                    volume_root,
-                    image_root: None,
-                    windows_dir,
-                }
-            }
-            TargetSel::Root(root) | TargetSel::Image(root) => {
-                let windows_dir = root.join("Windows");
-                if system::probe(&windows_dir.join("System32").join("config").join("SYSTEM"))
-                    .is_none()
-                {
-                    return Err(CliError::Usage(format!(
-                        "no Windows installation at {}",
-                        root.display()
-                    )));
-                }
-                Self {
-                    volume_root: root.clone(),
-                    image_root: Some(root.clone()),
-                    windows_dir,
-                }
-            }
-        })
-    }
-
-    /// `(TargetId, OsBuild)`; zeros when the registry can't be read (CAVEATS.md §9).
-    pub(crate) fn identity(&self) -> (TargetId, OsBuild) {
-        let facts = self.facts();
-        (facts.target_id, facts.os_build)
-    }
-
-    /// Identity and edition from one read of the registry. Read it before DISM opens an
-    /// offline image: its hives can't be loaded twice.
-    pub(crate) fn facts(&self) -> Facts {
-        fn read(reg: &impl dpro_engine::registry::RegistryView) -> Facts {
-            Facts {
-                target_id: identity::target_id(reg).unwrap_or(UNKNOWN_TARGET),
-                os_build: identity::os_build(reg).unwrap_or(UNKNOWN_BUILD),
-                edition: identity::edition(reg),
-            }
-        }
-        let facts = match &self.image_root {
-            None => OnlineRegistry::open().ok().map(|r| read(&r)),
-            Some(_) => OfflineRegistry::load(&self.windows_dir)
-                .ok()
-                .map(|r| read(&r)),
-        };
-        facts.unwrap_or(Facts {
-            target_id: UNKNOWN_TARGET,
-            os_build: UNKNOWN_BUILD,
-            edition: None,
-        })
-    }
-
+impl ResolvedExt for Resolved {
     /// The target's servicing stamp (TD-0013 §7.1), read before the DISM call whose answer is
     /// cached against it. A registry that can't be read leaves out the CBS pair; the stamp then
     /// rests on `Sessions.xml`, or can't see changes at all and nothing gets cached.
-    pub(crate) fn servicing_stamp(&self) -> servicing::Stamp {
+    fn servicing_stamp(&self) -> servicing::Stamp {
         let cbs = match &self.image_root {
             None => OnlineRegistry::open().ok().map(|r| {
                 servicing::STAMP_VALUES
@@ -452,9 +392,7 @@ impl Resolved {
 
     /// Why a restart is pending (TD-0006 F-16), and whether offline hives were dirty (their
     /// last write didn't finish, so recent changes may be missing). Offline needs elevation.
-    pub(crate) fn reboot_reasons(
-        &self,
-    ) -> Result<(Vec<dpro_core::health::RebootReason>, bool), CliError> {
+    fn reboot_reasons(&self) -> Result<(Vec<dpro_core::health::RebootReason>, bool), CliError> {
         Ok(if self.image_root.is_none() {
             let reasons =
                 reboot_mod::reboot_reasons(&OnlineRegistry::open()?, &RealFiles, &self.windows_dir);
@@ -463,13 +401,6 @@ impl Resolved {
             let hives = OfflineRegistry::load(&self.windows_dir)?;
             let reasons = reboot_mod::reboot_reasons(&hives, &RealFiles, &self.windows_dir);
             (reasons, hives.is_dirty())
-        })
-    }
-
-    pub(crate) fn open<'api>(&self, api: &'api DismApi) -> Result<Session<'api>, CliError> {
-        Ok(match &self.image_root {
-            None => Session::open_online(api)?,
-            Some(root) => Session::open_offline(api, root, None)?,
         })
     }
 }
@@ -489,15 +420,6 @@ pub(crate) fn reboot_messages(
         })
         .collect()
 }
-
-/// The identity of a target whose registry couldn't be read.
-pub(crate) const UNKNOWN_TARGET: TargetId = TargetId([0; 16]);
-const UNKNOWN_BUILD: OsBuild = OsBuild {
-    major: 0,
-    minor: 0,
-    build: 0,
-    revision: 0,
-};
 
 struct Ctx<'a, 'api> {
     cli: &'a Cli,
@@ -906,106 +828,41 @@ pub(crate) fn finding_rows(
         .collect()
 }
 
-/// The plan that undoes a journaled job: its inverse changes, previewed and journaled like any
-/// other plan (TD-0001 §5.2). Refused for another installation, another build, or a job that
-/// was already undone. For an interrupted job, `probe` checks the changes without an outcome
-/// against the image ([`probe_in_doubt`]). Returns the plan and the job it undoes.
+/// The plan that undoes a journaled job ([`dpro_engine::undo::undo_plan`]), with each refusal
+/// in the user's words. Returns the plan and the job it undoes.
 pub(crate) fn undo_plan(
     target: &Resolved,
-    (target_id, os_build): (TargetId, OsBuild),
+    identity: (TargetId, OsBuild),
     journal_file: &Path,
     probe: impl FnOnce(&Recovered, &[u32]) -> Result<Probed, CliError>,
     m: &Messages,
 ) -> Result<(Plan, JobId), CliError> {
-    let bytes = fs::read(journal_file).map_err(|e| CliError::io_at(journal_file, &e))?;
-    let mut rec = journal::read(&bytes)?;
-    let job = rec.begin.job;
-    let known = |t: TargetId| t != UNKNOWN_TARGET;
-    if known(rec.begin.target) && known(target_id) && rec.begin.target != target_id {
-        return Err(CliError::Failed(
-            m.get("journal-other-target", &[("job", &job)]),
-        ));
-    }
-    if rec.begin.os_build.build != os_build.build {
-        return Err(CliError::Failed(m.get(
-            "journal-other-build",
-            &[
-                ("job", &job),
-                ("then", &rec.begin.os_build.build),
-                ("now", &os_build.build),
-            ],
-        )));
-    }
-    let dir = paths::journal_dir(&target.volume_root);
-    let entries = journal::list(&dir).map_err(|e| CliError::io_at(&dir, &e))?;
-    if let Some(by) = journal::undone_by(&entries, job) {
-        return Err(CliError::Failed(
-            m.get("journal-already-undone", &[("job", &job), ("by", &by)]),
-        ));
-    }
-    let report = journal::analyze(&rec);
-    let probed = if report.status.is_none() && !report.without_outcome.is_empty() {
-        probe(&rec, &report.without_outcome)?
-    } else {
-        Probed::default()
-    };
-    // Inverses that probing found stand in for learned records lost in the crash.
-    rec.records
-        .extend(probed.learned.into_iter().map(journal::Record::Learned));
-    let changes = journal::undo_changes(&rec, &probed.applied, paths::now());
-    if changes.is_empty() {
-        // TD-0001 §9 offers no undo for these. An empty plan ("Nothing to do", exit 0) would
-        // read as if the job were already reversed, so say why instead.
-        return Err(CliError::Failed(
-            m.get("journal-nothing-to-undo", &[("job", &job)]),
-        ));
-    }
-    let doc = PlanDoc {
-        schema: PLAN_SCHEMA.to_owned(),
-        target: target_id,
-        os_build,
-        op: OpDescriptor {
-            id: "journal.undo".into(),
-            title_key: "op-journal-undo".into(),
-            category: "journal".into(),
-            cancellable: false,
-        },
-        changes,
-        summary: PlanSummary::default(),
-    };
-    Ok((Plan::from_doc(doc)?, job))
+    undo::undo_plan(&target.volume_root, identity, journal_file, probe).map_err(|e| match e {
+        UndoError::Refused { job, why } => CliError::Failed(match why {
+            UndoRefusal::OtherTarget => m.get("journal-other-target", &[("job", &job)]),
+            UndoRefusal::OtherBuild { then, now } => m.get(
+                "journal-other-build",
+                &[("job", &job), ("then", &then), ("now", &now)],
+            ),
+            UndoRefusal::AlreadyUndone { by } => {
+                m.get("journal-already-undone", &[("job", &job), ("by", &by)])
+            }
+            UndoRefusal::NothingToUndo => m.get("journal-nothing-to-undo", &[("job", &job)]),
+        }),
+        UndoError::Io { path, source } => CliError::io_at(&path, &source),
+        UndoError::Journal(e) => e.into(),
+        UndoError::Plan(e) => e.into(),
+        UndoError::Probe(e) => e,
+    })
 }
 
-/// Which of an interrupted job's `in_doubt` changes landed. Lists only what those changes need:
-/// features (a listing can take a minute) when a feature change is in doubt, the driver store
-/// when a driver change is. Other kinds stay in doubt, and undo skips them.
+/// Which of an interrupted job's `in_doubt` changes landed ([`undo::probe_in_doubt`]).
 pub(crate) fn probe_in_doubt(
     session: &Session<'_>,
     rec: &Recovered,
     in_doubt: &[u32],
 ) -> Result<Probed, CliError> {
-    let mut probed = Probed::default();
-    if ops::in_doubt_has(rec, in_doubt, |k| {
-        matches!(k, ChangeKind::FeatureState { .. })
-    }) {
-        probed.applied = ops::probe_features(rec, in_doubt, &feature_entries(session)?);
-    }
-    if ops::in_doubt_has(rec, in_doubt, |k| {
-        matches!(
-            k,
-            ChangeKind::DriverAdd { .. } | ChangeKind::DriverRemove { .. }
-        )
-    }) {
-        let staged = driver_entries(session, false)?;
-        let identity = |inf: &str| {
-            let (_, package) = session.driver_info(OsStr::new(inf)).ok()?;
-            package.map(|p| driver_entry(&p))
-        };
-        let drivers = ops::probe_drivers(rec, in_doubt, &staged, identity);
-        probed.applied.extend(drivers.applied);
-        probed.learned.extend(drivers.learned);
-    }
-    Ok(probed)
+    Ok(undo::probe_in_doubt(session, rec, in_doubt)?)
 }
 
 /// The driver packages of an open session, as the planners and the probe take them.
@@ -1013,28 +870,7 @@ pub(crate) fn driver_entries(
     session: &Session<'_>,
     all: bool,
 ) -> Result<Vec<DriverEntry>, CliError> {
-    Ok(session.drivers(all)?.iter().map(driver_entry).collect())
-}
-
-fn driver_entry(p: &DriverPackageInfo) -> DriverEntry {
-    DriverEntry {
-        published: p.published_name.to_string_lossy().into_owned(),
-        inf: p.original_file.to_string_lossy().into_owned(),
-        inbox: p.inbox,
-        boot_critical: p.boot_critical,
-        signature: match p.signature {
-            dpro_win::dism::DismDriverSignatureSigned => DriverSignature::Signed,
-            dpro_win::dism::DismDriverSignatureUnsigned => DriverSignature::Unsigned,
-            _ => DriverSignature::Unknown,
-        },
-        provider: p.provider.to_string_lossy().into_owned(),
-        class: p.class_name.to_string_lossy().into_owned(),
-        version: p.version,
-        date: format!(
-            "{:04}-{:02}-{:02}",
-            p.date.wYear, p.date.wMonth, p.date.wDay
-        ),
-    }
+    Ok(undo::driver_entries(session, all)?)
 }
 
 fn driver_json(package: &DriverPackageInfo) -> DriverJson {
@@ -1065,20 +901,7 @@ fn same_bytes(a: &str, b: &str) -> bool {
 
 /// The features of an open session, as the planners and the undo probe take them.
 pub(crate) fn feature_entries(session: &Session<'_>) -> Result<Vec<FeatureEntry>, CliError> {
-    Ok(session
-        .features()?
-        .into_iter()
-        .map(|f| FeatureEntry {
-            name: f.name.to_string_lossy().into_owned(),
-            enabled: is_enabled(f.state),
-        })
-        .collect())
-}
-
-/// Installed or install-pending counts as enabled (`DismStateInstalled`,
-/// `DismStateInstallPending`).
-fn is_enabled(state: i32) -> bool {
-    matches!(state, 4 | 5)
+    Ok(undo::feature_entries(session)?)
 }
 
 /// Tells the progress line which change of a multi-change job is running.
@@ -1107,121 +930,5 @@ impl<B: Backend> Backend for Stepping<'_, '_, B> {
 
     fn learned_inverse(&mut self) -> Option<ChangeKind<String>> {
         self.inner.learned_inverse()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use dpro_core::{plan::Reversibility, units::UnixMillis};
-    use dpro_engine::journal::{Done, Intent, Outcome};
-
-    use super::*;
-
-    const BUILD: OsBuild = OsBuild {
-        major: 10,
-        minor: 0,
-        build: 26100,
-        revision: 1,
-    };
-
-    /// A target whose state lives under a fresh temp folder.
-    fn target(name: &str) -> Resolved {
-        let root = std::env::temp_dir().join(format!("dpro-undo-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(paths::journal_dir(&root)).unwrap();
-        Resolved {
-            windows_dir: root.join("Windows"),
-            image_root: Some(root.clone()),
-            volume_root: root,
-        }
-    }
-
-    /// Journals a completed job that applied `changes`, as `apply` would.
-    fn journal(t: &Resolved, changes: Vec<Change<String>>) -> PathBuf {
-        let job = JobId::from_parts(UnixMillis(1_700_000_000_000), 7);
-        let begin = Begin {
-            job,
-            target: UNKNOWN_TARGET,
-            os_build: BUILD,
-            created: UnixMillis(1_700_000_000_000),
-            op: "packages.remove".into(),
-            undoes: None,
-        };
-        let mut w = JournalWriter::create(Vec::new(), &begin).unwrap();
-        for (index, change) in (0..).zip(changes) {
-            w.intent(&Intent {
-                index,
-                change,
-                inverse: None,
-            })
-            .unwrap();
-            w.flush().unwrap();
-            w.done(Done {
-                index,
-                outcome: Outcome::Applied,
-            })
-            .unwrap();
-        }
-        let path = paths::journal_file(&t.volume_root, job);
-        fs::write(&path, w.commit(JobStatus::Completed).unwrap()).unwrap();
-        path
-    }
-
-    fn undo(t: &Resolved, path: &Path) -> Result<(Plan, JobId), CliError> {
-        let no_probe = |_: &Recovered, _: &[u32]| -> Result<Probed, CliError> {
-            unreachable!("a completed job has nothing in doubt")
-        };
-        undo_plan(
-            t,
-            (UNKNOWN_TARGET, BUILD),
-            path,
-            no_probe,
-            &Messages::en_us(),
-        )
-    }
-
-    #[test]
-    fn a_job_of_permanent_changes_has_no_undo() {
-        let t = target("permanent");
-        let path = journal(
-            &t,
-            vec![Change {
-                kind: ChangeKind::PackageRemove {
-                    identity: "Some-FoD-Package~31bf3856ad364e35~amd64~~10.0.26100.1".into(),
-                },
-                reversibility: Reversibility::Irreversible {
-                    reason: "irreversible-package-remove".into(),
-                },
-                reboot_required: false,
-            }],
-        );
-        let Err(CliError::Failed(message)) = undo(&t, &path) else {
-            panic!("an undo of permanent changes must be refused, not planned empty");
-        };
-        assert!(message.contains("nothing to undo"), "{message}");
-        let _ = fs::remove_dir_all(&t.volume_root);
-    }
-
-    #[test]
-    fn a_reversible_change_is_planned_back() {
-        let t = target("reversible");
-        let feature = |enable| ChangeKind::FeatureState {
-            name: "TelnetClient".to_owned(),
-            enable,
-            source: None,
-        };
-        let path = journal(
-            &t,
-            vec![Change {
-                kind: feature(true),
-                reversibility: Reversibility::ReversibleVia {
-                    inverse: Box::new(feature(false)),
-                },
-                reboot_required: false,
-            }],
-        );
-        let (plan, _) = undo(&t, &path).expect("a feature change has an undo");
-        assert_eq!(plan.summary().changes, 1);
-        let _ = fs::remove_dir_all(&t.volume_root);
     }
 }
