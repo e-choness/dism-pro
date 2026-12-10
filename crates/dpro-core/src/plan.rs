@@ -240,6 +240,81 @@ impl<S> ChangeKind<S> {
         matches!(self, Self::FileDelete { .. } | Self::ExternalProgram { .. })
     }
 
+    /// Whether the change touches the boot configuration or the partition layout, which always
+    /// asks for the typed count (TD-0009 A6.5). False for every kind today: P-22's TD (4.7) sets
+    /// it for the kinds it adds.
+    #[must_use]
+    #[allow(
+        clippy::unused_self,
+        reason = "per kind once P-22 adds boot kinds (TD-0009 A6.5)"
+    )]
+    pub const fn touches_boot(&self) -> bool {
+        false
+    }
+
+    /// The object the change acts on, borrowed: what the preview's and the CLI's Object column
+    /// show (TD-0009 A6.5).
+    #[must_use]
+    pub fn subject(&self) -> Subject<'_, S> {
+        use ChangeKind as K;
+        match self {
+            K::FileQuarantine { path, .. }
+            | K::FileDelete { path, .. }
+            | K::PendingQuarantine { path, .. }
+            | K::TaskState { path, .. }
+            | K::TaskDelete { path, .. }
+            | K::PackageAdd { path }
+            | K::FileRestore { path, .. } => Subject::One(path),
+            K::RegSet { key, value, .. }
+            | K::RegDelete {
+                key,
+                value: Some(value),
+            } => Subject::KeyValue(key, value),
+            K::RegDelete { key, value: None } => Subject::One(key),
+            K::ServiceStart { name, .. }
+            | K::ServiceDelete { name, .. }
+            | K::FeatureState { name, .. } => Subject::One(name),
+            K::StartupEntry { id, .. } => Subject::One(id),
+            K::FirewallRuleDelete { rule } => Subject::One(rule),
+            K::AppxRemove { full_name, .. } => Subject::One(full_name),
+            K::PackageRemove { identity } => Subject::One(identity),
+            K::DriverAdd { inf } => Subject::One(inf),
+            K::DriverRemove { published } => Subject::One(published),
+            K::MsiRegistrationDelete { product_code, .. } => Subject::One(product_code),
+            K::Native { api, .. } => Subject::One(api),
+            K::ExternalProgram { command, .. } => Subject::One(command),
+        }
+    }
+
+    /// The Fluent ID of what the change does (`change-*`), for the Action column.
+    #[must_use]
+    pub fn action_key(&self) -> &'static str {
+        match self {
+            Self::FileQuarantine { .. } => "change-file_quarantine",
+            Self::FileDelete { .. } => "change-file_delete",
+            Self::PendingQuarantine { .. } => "change-pending_quarantine",
+            Self::RegSet { .. } => "change-reg_set",
+            Self::RegDelete { .. } => "change-reg_delete",
+            Self::ServiceStart { .. } => "change-service_start",
+            Self::ServiceDelete { .. } => "change-service_delete",
+            Self::TaskState { .. } => "change-task_state",
+            Self::TaskDelete { .. } => "change-task_delete",
+            Self::StartupEntry { .. } => "change-startup_entry",
+            Self::FirewallRuleDelete { .. } => "change-firewall_rule_delete",
+            Self::FeatureState { enable: true, .. } => "change-feature_enable",
+            Self::FeatureState { enable: false, .. } => "change-feature_disable",
+            Self::AppxRemove { .. } => "change-appx_remove",
+            Self::PackageAdd { .. } => "change-package_add",
+            Self::PackageRemove { .. } => "change-package_remove",
+            Self::DriverAdd { .. } => "change-driver_add",
+            Self::DriverRemove { .. } => "change-driver_remove",
+            Self::MsiRegistrationDelete { .. } => "change-msi_registration_delete",
+            Self::Native { .. } => "change-native",
+            Self::ExternalProgram { .. } => "change-external_program",
+            Self::FileRestore { .. } => "change-file_restore",
+        }
+    }
+
     /// (bytes, unique bytes) this change frees; zero for non-file changes.
     #[must_use]
     pub fn freed(&self) -> (Bytes, Bytes) {
@@ -401,6 +476,73 @@ impl<S> Change<S> {
     }
 }
 
+/// The object a change acts on ([`ChangeKind::subject`]): one string, or a registry key and the
+/// value under it, shown as `key\value`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Subject<'a, S> {
+    One(&'a S),
+    KeyValue(&'a S, &'a S),
+}
+
+/// A run of consecutive changes that the operation names as one unit: a Clean rule, a program's
+/// leftovers in one folder (TD-0009 A6.5). Metadata only: not journaled, never needed to apply,
+/// and optional in `plan.v1`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanGroup<S> {
+    /// A Fluent ID, the module's (`clean-rule-temp-files`).
+    pub title_key: S,
+    /// Untrusted text shown after the title (a program's name), if any.
+    pub subject: Option<S>,
+    pub start: u32,
+    pub len: u32,
+}
+
+impl<S> PlanGroup<S> {
+    /// The changes it covers, as indices.
+    #[must_use]
+    pub fn range(&self) -> std::ops::Range<usize> {
+        let start = self.start as usize;
+        start..start + self.len as usize
+    }
+
+    fn try_map<T, E>(self, f: &mut impl FnMut(S) -> Result<T, E>) -> Result<PlanGroup<T>, E> {
+        Ok(PlanGroup {
+            title_key: f(self.title_key)?,
+            subject: self.subject.map(&mut *f).transpose()?,
+            start: self.start,
+            len: self.len,
+        })
+    }
+}
+
+/// The confirmation a plan needs before it applies (doc 05 §2.7, TD-0001 §4, TD-0013 §4.2,
+/// TD-0009 A6.5). Ordered: a stronger one satisfies a weaker one, so typing the count always
+/// satisfies a hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Confirmation {
+    /// Every change can be undone: Apply.
+    Click,
+    /// A permanent change among at most [`TYPED_ABOVE`] changes: hold to apply, or type the count.
+    Hold,
+    /// A permanent change among more than [`TYPED_ABOVE`], or any boot or partition change: type
+    /// the count.
+    TypedCount,
+}
+
+/// Above this many changes, a plan with a permanent change needs the typed count.
+pub const TYPED_ABOVE: u64 = 50;
+
+/// The confirmation a plan with summary `s` needs (TD-0009 A6.5).
+#[must_use]
+pub const fn required_confirmation(s: &PlanSummary, touches_boot: bool) -> Confirmation {
+    match (touches_boot, s.irreversible, s.changes) {
+        (true, _, _) => Confirmation::TypedCount,
+        (false, 0, _) => Confirmation::Click,
+        (false, _, n) if n > TYPED_ABOVE => Confirmation::TypedCount,
+        _ => Confirmation::Hold,
+    }
+}
+
 /// Totals shown in the Preview drawer header, computed once when the plan is built.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanSummary {
@@ -440,7 +582,9 @@ pub struct Plan {
     pub op: OpDescriptor,
     strings: Interner,
     changes: Vec<Change<Atom>>,
+    groups: Vec<PlanGroup<Atom>>,
     summary: PlanSummary,
+    touches_boot: bool,
 }
 
 impl Plan {
@@ -459,6 +603,25 @@ impl Plan {
         self.summary
     }
 
+    /// The groups the operation named: ascending, disjoint and non-empty. Changes outside every
+    /// group are grouped by what they do (TD-0009 A6.5).
+    #[must_use]
+    pub fn groups(&self) -> &[PlanGroup<Atom>] {
+        &self.groups
+    }
+
+    /// Whether any change touches the boot configuration or the partition layout.
+    #[must_use]
+    pub fn touches_boot(&self) -> bool {
+        self.touches_boot
+    }
+
+    /// The confirmation this plan needs before it applies (TD-0009 A6.5).
+    #[must_use]
+    pub fn required_confirmation(&self) -> Confirmation {
+        required_confirmation(&self.summary, self.touches_boot)
+    }
+
     /// The JSON/export form, with every string resolved (lossy for invalid UTF-8).
     ///
     /// # Errors
@@ -474,12 +637,18 @@ impl Plan {
             .iter()
             .map(|c| c.clone().try_map(&mut resolve))
             .collect::<Result<_, _>>()?;
+        let groups = self
+            .groups
+            .iter()
+            .map(|g| g.clone().try_map(&mut resolve))
+            .collect::<Result<_, _>>()?;
         Ok(PlanDoc {
             schema: PLAN_SCHEMA.to_owned(),
             target: self.target,
             os_build: self.os_build,
             op: self.op.clone(),
             changes,
+            groups,
             summary: self.summary,
         })
     }
@@ -487,7 +656,8 @@ impl Plan {
     /// Rebuilds a plan from its document. The summary is recomputed, never trusted.
     ///
     /// # Errors
-    /// [`Error::Parse`] for an unknown schema; otherwise as [`PlanBuilder::push`].
+    /// [`Error::Parse`] for an unknown schema, or groups that overlap, go backwards, are empty
+    /// or pass the last change; otherwise as [`PlanBuilder::push`].
     pub fn from_doc(doc: PlanDoc) -> Result<Self, Error> {
         if doc.schema != PLAN_SCHEMA {
             return Err(Error::Parse {
@@ -495,11 +665,17 @@ impl Plan {
                 value: doc.schema,
             });
         }
+        check_groups(&doc.groups, doc.changes.len())?;
         let mut b = PlanBuilder::new(doc.target, doc.os_build, doc.op);
         for c in doc.changes {
             let c = c.try_map(&mut |s: String| b.strings.intern_str(&s))?;
             b.push(c)?;
         }
+        b.groups = doc
+            .groups
+            .into_iter()
+            .map(|g| g.try_map(&mut |s: String| b.strings.intern_str(&s)))
+            .collect::<Result<_, _>>()?;
         Ok(b.finish())
     }
 }
@@ -512,7 +688,26 @@ pub struct PlanDoc {
     pub os_build: OsBuild,
     pub op: OpDescriptor,
     pub changes: Vec<Change<String>>,
+    /// Optional, and left out when empty, so a plan without groups serializes as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<PlanGroup<String>>,
     pub summary: PlanSummary,
+}
+
+/// Groups must be ascending, disjoint, non-empty and within `changes`.
+fn check_groups<S>(groups: &[PlanGroup<S>], changes: usize) -> Result<(), Error> {
+    let mut next = 0u64;
+    for g in groups {
+        let (start, len) = (u64::from(g.start), u64::from(g.len));
+        if len == 0 || start < next || start + len > changes as u64 {
+            return Err(Error::Parse {
+                what: "plan groups",
+                value: format!("{}+{}", g.start, g.len),
+            });
+        }
+        next = start + len;
+    }
+    Ok(())
 }
 
 /// Builds a [`Plan`], enforcing the per-change invariants as changes are added.
@@ -523,7 +718,11 @@ pub struct PlanBuilder {
     op: OpDescriptor,
     strings: Interner,
     changes: Vec<Change<Atom>>,
+    groups: Vec<PlanGroup<Atom>>,
+    /// The group being filled, from `begin_group` until the next one or `end_group`.
+    open: Option<PlanGroup<Atom>>,
     summary: PlanSummary,
+    touches_boot: bool,
 }
 
 impl PlanBuilder {
@@ -535,7 +734,10 @@ impl PlanBuilder {
             op,
             strings: Interner::new(),
             changes: Vec::new(),
+            groups: Vec::new(),
+            open: None,
             summary: PlanSummary::default(),
+            touches_boot: false,
         }
     }
 
@@ -583,19 +785,59 @@ impl PlanBuilder {
                 .ok_or(Error::UnknownAtom(a.raw()))
         })?;
         self.summary.add(&change);
+        self.touches_boot |= change.kind.touches_boot();
         self.changes.push(change);
         Ok(())
     }
 
+    /// Changes pushed from now on belong to a new group titled `title_key` (a Fluent ID), with
+    /// `subject` after it, until the next `begin_group` or [`end_group`](Self::end_group). A group
+    /// left empty is dropped.
+    ///
+    /// # Errors
+    /// [`Error::UnknownAtom`] for an atom from another plan.
+    pub fn begin_group(&mut self, title_key: Atom, subject: Option<Atom>) -> Result<(), Error> {
+        for a in std::iter::once(title_key).chain(subject) {
+            self.strings.get(a).ok_or(Error::UnknownAtom(a.raw()))?;
+        }
+        self.end_group();
+        self.open = Some(PlanGroup {
+            title_key,
+            subject,
+            start: self.index(),
+            len: 0,
+        });
+        Ok(())
+    }
+
+    /// Changes pushed from now on belong to no group.
+    pub fn end_group(&mut self) {
+        if let Some(mut g) = self.open.take() {
+            g.len = self.index() - g.start;
+            if g.len > 0 {
+                self.groups.push(g);
+            }
+        }
+    }
+
+    /// The next change's index. A plan holds fewer than `u32::MAX` changes: the arena and memory
+    /// give out long before (TD-0001 §7.3).
+    fn index(&self) -> u32 {
+        u32::try_from(self.changes.len()).unwrap_or(u32::MAX)
+    }
+
     #[must_use]
-    pub fn finish(self) -> Plan {
+    pub fn finish(mut self) -> Plan {
+        self.end_group();
         Plan {
             target: self.target,
             os_build: self.os_build,
             op: self.op,
             strings: self.strings,
             changes: self.changes,
+            groups: self.groups,
             summary: self.summary,
+            touches_boot: self.touches_boot,
         }
     }
 }

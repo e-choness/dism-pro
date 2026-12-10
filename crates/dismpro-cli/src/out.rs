@@ -13,7 +13,11 @@ use dpro_cli_fmt::{
     plan::{action_id, subject},
     units::rfc3339,
 };
-use dpro_core::{OsError, plan::ChangeKind, progress::Progress};
+use dpro_core::{
+    OsError,
+    plan::{ChangeKind, Confirmation},
+    progress::Progress,
+};
 use dpro_engine::journal::{self, JobReport, JobStatus, JournalEntry, Record, Recovered};
 use serde::Serialize;
 
@@ -154,7 +158,7 @@ fn failed_change_line(
 ) -> String {
     let (action, object) = kind.map_or_else(
         || (format!("#{index}"), String::new()),
-        |k| (m.text(&action_id(k)), subject(k)),
+        |k| (m.text(action_id(k)), subject(k)),
     );
     let (id, state) = match OsError::not_removed_state(code) {
         Some(left) => ("cli-job-not-removed", state_text(m, left)),
@@ -245,9 +249,12 @@ impl Confirm {
 }
 
 /// `--dry-run` → stop (0); `--yes` → apply unless irreversible without `--allow-irreversible`;
-/// a console → ask; otherwise refuse (exit 3) instead of blocking on stdin.
+/// a console → ask; otherwise refuse (exit 3) instead of blocking on stdin. The level is the
+/// plan's [`Plan::required_confirmation`](dpro_core::plan::Plan::required_confirmation): a
+/// console can't hold a button, so anything above a click asks for the typed count.
 pub(crate) fn decide(
     c: Confirm,
+    level: Confirmation,
     count: u64,
     irreversible: u64,
     answer: impl FnOnce(&str) -> Option<String>,
@@ -265,7 +272,7 @@ pub(crate) fn decide(
         ApplyMode::Ask if !c.interactive => return Decision::Stop(ExitCode::ConfirmationRequired),
         ApplyMode::Ask => {}
     }
-    let (prompt, expected) = if irreversible > 0 {
+    let (prompt, expected) = if level > Confirmation::Click {
         (
             m.get(
                 "cli-confirm-irreversible",
@@ -389,6 +396,7 @@ impl<'m> ProgressLine<'m> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dpro_core::plan::{PlanSummary, required_confirmation};
 
     fn d(
         mode: ApplyMode,
@@ -403,7 +411,13 @@ mod tests {
             allow_irreversible: allow,
             interactive: tty,
         };
-        decide(c, 5, irreversible, |_| answer.map(str::to_owned), &m)
+        let s = PlanSummary {
+            changes: 5,
+            irreversible,
+            ..PlanSummary::default()
+        };
+        let level = required_confirmation(&s, false);
+        decide(c, level, 5, irreversible, |_| answer.map(str::to_owned), &m)
     }
 
     #[test]
@@ -431,7 +445,14 @@ mod tests {
             allow_irreversible: false,
             interactive: true,
         };
-        let asked = decide(c, 0, 0, |_| panic!("asked"), &Messages::en_us());
+        let asked = decide(
+            c,
+            Confirmation::Click,
+            0,
+            0,
+            |_| panic!("asked"),
+            &Messages::en_us(),
+        );
         assert_eq!(asked, Decision::Stop(ExitCode::Ok));
     }
 
