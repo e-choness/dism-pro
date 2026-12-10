@@ -23,10 +23,17 @@ use std::{
 
 use dpro_app::{
     display::display_text,
-    engine::{EngineCommand, EngineEvent, Facts, Outbox, TargetKey, TargetRow},
+    engine::{
+        EngineCommand, EngineEvent, Facts, HISTORY_PAGE, HistoryRow, JobState, Outbox, TargetKey,
+        TargetRow,
+    },
 };
 use dpro_core::target::Target;
-use dpro_engine::{identity, target_spec::TargetSpec};
+use dpro_engine::{
+    identity,
+    journal::{self, JobStatus, JournalEntry},
+    target_spec::TargetSpec,
+};
 
 /// The command queue's length (A5.5).
 pub(crate) const COMMANDS: usize = 64;
@@ -46,6 +53,8 @@ pub(crate) trait Engine: Send + 'static {
     fn facts(&mut self, target: &Target) -> Option<identity::Facts>;
     /// The target a spec names, if it's a Windows installation.
     fn resolve(&mut self, spec: &TargetSpec) -> Option<Target>;
+    /// The target's journal, oldest first; `None` when its folder can't be read.
+    fn history(&mut self, target: &Target) -> Option<Vec<JournalEntry>>;
 }
 
 /// Why a command wasn't sent.
@@ -204,8 +213,20 @@ impl<E: Engine> State<E> {
                 self.request(&spec, &path, outbox);
                 self.list(outbox);
             }
-            // Actors start in slice 5d; facts are read at listing.
-            EngineCommand::Activate(_) | EngineCommand::Shutdown => {}
+            // Facts are read at listing; the journal when a target becomes the active one.
+            EngineCommand::Activate(key) => {
+                let Some(target) = self
+                    .known
+                    .iter()
+                    .find(|k| k.key == key)
+                    .map(|k| k.target.clone())
+                else {
+                    return;
+                };
+                let rows = self.engine.history(&target).map(|e| history_rows(&e));
+                outbox.push(EngineEvent::History { target: key, rows });
+            }
+            EngineCommand::Shutdown => {}
         }
     }
 
@@ -323,6 +344,29 @@ impl<E: Engine> State<E> {
     }
 }
 
+/// A journal's jobs for Activity: newest first, at most [`HISTORY_PAGE`], each with the undo that
+/// undid it. The op comes from a file on the target's disk, so it's cleaned as other disk text is.
+fn history_rows(entries: &[JournalEntry]) -> Vec<HistoryRow> {
+    entries
+        .iter()
+        .rev()
+        .take(HISTORY_PAGE)
+        .map(|e| HistoryRow {
+            job: e.begin.job,
+            op: clean(&e.begin.op),
+            created: e.begin.created,
+            applied: u32::try_from(e.report.applied.len()).unwrap_or(u32::MAX),
+            state: match e.report.status {
+                Some(JobStatus::Completed) => JobState::Completed,
+                Some(JobStatus::Cancelled) => JobState::Cancelled,
+                Some(JobStatus::Aborted) => JobState::Aborted,
+                None => JobState::Interrupted,
+            },
+            undone_by: journal::undone_by(entries, e.begin.job),
+        })
+        .collect()
+}
+
 /// Text from a disk anyone may have prepared, made safe to show: controls escaped, at most
 /// [`MAX_TEXT`] characters (A5.8).
 fn clean(text: &str) -> Box<str> {
@@ -335,6 +379,16 @@ fn clean(text: &str) -> Box<str> {
 #[derive(Debug, Default)]
 pub(crate) struct WindowsEngine;
 
+/// The spec that opens `target` again.
+#[cfg(windows)]
+fn spec_of(target: &Target) -> TargetSpec {
+    match target {
+        Target::Online { .. } => TargetSpec::Online,
+        Target::OfflineInstall { root, .. } => TargetSpec::Root(root.clone()),
+        Target::MountedImage { mount_dir, .. } => TargetSpec::Image(mount_dir.clone()),
+    }
+}
+
 #[cfg(windows)]
 impl Engine for WindowsEngine {
     fn discover(&mut self) -> Vec<Target> {
@@ -343,16 +397,17 @@ impl Engine for WindowsEngine {
 
     fn facts(&mut self, target: &Target) -> Option<identity::Facts> {
         use dpro_engine::target_spec::Resolved;
-        let spec = match target {
-            Target::Online { .. } => TargetSpec::Online,
-            Target::OfflineInstall { root, .. } => TargetSpec::Root(root.clone()),
-            Target::MountedImage { mount_dir, .. } => TargetSpec::Image(mount_dir.clone()),
-        };
-        let facts = Resolved::new(&spec).ok()?.facts();
+        let facts = Resolved::new(&spec_of(target)).ok()?.facts();
         // An offline registry that couldn't be loaded reads as unknown.
         let unreadable =
             facts.os_build == identity::UNKNOWN_BUILD && !matches!(target, Target::Online { .. });
         (!unreadable).then_some(facts)
+    }
+
+    fn history(&mut self, target: &Target) -> Option<Vec<JournalEntry>> {
+        use dpro_engine::{paths, target_spec::Resolved};
+        let resolved = Resolved::new(&spec_of(target)).ok()?;
+        journal::list(&paths::journal_dir(&resolved.volume_root)).ok()
     }
 
     fn resolve(&mut self, spec: &TargetSpec) -> Option<Target> {
@@ -441,6 +496,53 @@ mod tests {
                 _ => None,
             }
         }
+
+        /// Online: a job, then its undo; `D:\`: an interrupted job; `E:\`: unreadable.
+        fn history(&mut self, target: &Target) -> Option<Vec<JournalEntry>> {
+            if *target == offline("E:\\") {
+                return None;
+            }
+            Some(if *target == online() {
+                vec![
+                    entry(1, None, Some(JobStatus::Completed)),
+                    entry(2, Some(1), Some(JobStatus::Completed)),
+                ]
+            } else {
+                vec![entry(3, None, None)]
+            })
+        }
+    }
+
+    fn job(n: u64) -> dpro_core::id::JobId {
+        dpro_core::id::JobId::from_parts(dpro_core::units::UnixMillis(1_000 * n), 0)
+    }
+
+    fn entry(n: u64, undoes: Option<u64>, status: Option<JobStatus>) -> JournalEntry {
+        use dpro_core::units::UnixMillis;
+        JournalEntry {
+            path: PathBuf::new(),
+            begin: journal::Begin {
+                job: job(n),
+                target: TargetId([1; 16]),
+                os_build: BUILD,
+                created: UnixMillis(1_000 * n),
+                op: if undoes.is_some() {
+                    "journal.undo"
+                } else {
+                    "features.enable\u{1b}"
+                }
+                .into(),
+                undoes: undoes.map(job),
+            },
+            report: journal::JobReport {
+                status,
+                applied: vec![0, 1],
+                failed: Vec::new(),
+                without_outcome: Vec::new(),
+                reboot_required: false,
+            },
+            torn: false,
+        }
     }
 
     fn fake() -> Fake {
@@ -491,6 +593,50 @@ mod tests {
             panic!("{got:?}");
         };
         assert!(!again[2].readable, "E: is listed disabled");
+        assert!(bridge.shutdown());
+    }
+
+    /// TD-0009 A5.5: activating a target reads its journal for Activity: newest first, each with
+    /// the undo that undid it, its op cleaned; an interrupted job reads so; an unreadable folder is
+    /// `None`.
+    #[test]
+    fn activating_a_target_reports_its_history() {
+        let mut bridge = Bridge::start(fake(), None).unwrap();
+        attach_counting(&bridge);
+        bridge.send(EngineCommand::Discover).unwrap();
+        let got = events(&bridge, 3);
+        let EngineEvent::Targets { rows, .. } = &got[0] else {
+            panic!("{got:?}");
+        };
+        let keys: Vec<_> = rows.iter().map(|r| r.key).collect();
+        for &key in &keys {
+            bridge.send(EngineCommand::Activate(key)).unwrap();
+        }
+        let got = events(&bridge, 3);
+        let history = |i: usize| match &got[i] {
+            EngineEvent::History { target, rows } if *target == keys[i] => rows.clone(),
+            other => panic!("{other:?}"),
+        };
+        let online = history(0).expect("readable");
+        assert_eq!(
+            online.iter().map(|r| r.job).collect::<Vec<_>>(),
+            [job(2), job(1)]
+        );
+        assert_eq!(
+            (online[0].undone_by, online[1].undone_by),
+            (None, Some(job(2)))
+        );
+        assert_eq!(
+            &*online[1].op, "features.enable<U+001B>",
+            "controls are escaped"
+        );
+        assert_eq!(
+            (online[1].applied, online[1].state),
+            (2, JobState::Completed)
+        );
+        let d = history(1).expect("readable");
+        assert_eq!(d[0].state, JobState::Interrupted);
+        assert_eq!(history(2), None, "E:'s journal can't be read");
         assert!(bridge.shutdown());
     }
 
@@ -605,6 +751,9 @@ mod tests {
                 None
             }
             fn resolve(&mut self, _: &TargetSpec) -> Option<Target> {
+                None
+            }
+            fn history(&mut self, _: &Target) -> Option<Vec<JournalEntry>> {
                 None
             }
         }

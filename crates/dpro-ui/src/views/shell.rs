@@ -11,7 +11,7 @@ use std::path::Path;
 use dpro_app::{
     app::{App, FrameCmd, Msg, PaletteMsg, PrefsMsg, Route, TargetMsg},
     command,
-    engine::TargetKey,
+    engine::{JobState, TargetKey},
     picker::Listing,
     prefs::{Glass, ThemePref},
     sheet::PickerMsg,
@@ -22,7 +22,9 @@ use crate::{
     Align, Axis, Cells, Column, ColumnId, Cx, Dim, Element, Icon, Insert, Insets, Justify, Key,
     Landmark, Live, Look, Radius, Row, RowKey, RowLines, Size, Status, Style, Table, TableEvent,
     TextEdit, TextStyle, Tone, Track, Tri,
-    composite::{ErrorPanel, ErrorTone, PaletteRow, PaletteView, PathPicker},
+    composite::{
+        BadgeTone, ErrorPanel, ErrorTone, PaletteRow, PaletteView, PathPicker, Toast, ToastTone,
+    },
     tokens::{self, shell},
 };
 
@@ -66,6 +68,8 @@ pub const THEME: Key = Key::name("theme");
 pub const GLASS: Key = Key::name("glass");
 /// The command palette, in its popup.
 pub const PALETTE: Key = Key::name("palette");
+/// Activity's history, a table.
+pub const HISTORY: Key = Key::name("history");
 /// Choose a folder…'s in-app picker, a sheet in place of the rail and the page.
 pub const PICKER: Key = Key::name("picker");
 /// The picker's columns: Name, and Date modified (which a narrow window may hide).
@@ -157,6 +161,11 @@ pub struct ShellText {
     pub nav: [String; 3],
     /// Activity's empty page, `shell-activity-empty`.
     pub activity_empty: String,
+    pub activity: ActivityText,
+    /// The Activity button's name while interrupted jobs wait: `shell-activity-button-interrupted`;
+    /// empty otherwise (its name is the page's).
+    pub activity_button: String,
+    pub toast: ToastText,
     /// Settings › Appearance's heading, `shell-settings-appearance`.
     pub appearance: String,
     /// `shell-settings-theme`.
@@ -169,6 +178,53 @@ pub struct ShellText {
     pub title_bar_region: String,
     pub palette: PaletteText,
     pub picker: PickerText,
+}
+
+/// Activity's strings, and each history row's, formatted when the history came.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ActivityText {
+    pub intro: String,
+    /// `shell-history-title`.
+    pub history: String,
+    pub empty: String,
+    pub unreadable: String,
+    /// Job and State.
+    pub columns: [String; 2],
+    /// Per row: the op's title, `shell-history-meta`, and the state's word.
+    pub rows: Vec<[String; 3]>,
+}
+
+/// The interrupted job's toast: formatted while it shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToastText {
+    /// `ui-toast-region`.
+    pub region: String,
+    /// The job's title (its op's).
+    pub title: String,
+    /// `shell-interrupted-toast`.
+    pub line: String,
+    pub view: String,
+    pub dismiss: String,
+}
+
+/// The interrupted job's toast (TD-0009 A5.5): View opens Activity; Resolve joins with A6.
+pub fn toast(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
+    let Some(job) = app.toast else {
+        return;
+    };
+    let t = &text.toast;
+    cx.toast(
+        Key::index(job.time().0),
+        &Toast {
+            tone: ToastTone::Warning,
+            region: &t.region,
+            title: &t.title,
+            line: &t.line,
+            progress: None,
+            actions: [Some((&t.view, Msg::ToastView)), None],
+            dismiss: (&t.dismiss, Msg::ToastDismiss),
+        },
+    );
 }
 
 /// The in-app picker's strings (`ui-picker-*`, the drawer's Close and Cancel).
@@ -463,13 +519,7 @@ fn title_bar(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
             }));
             let [_, activity, settings] = &text.nav;
             search_box(text, width, cx);
-            icon_button(
-                BAR_ACTIVITY,
-                Icon::History,
-                activity,
-                Msg::Navigate(Route::Activity),
-                cx,
-            );
+            activity_button(app, activity, &text.activity_button, cx);
             icon_button(
                 BAR_SETTINGS,
                 Icon::Settings,
@@ -524,6 +574,63 @@ fn search_box(text: &ShellText, width: f32, cx: &mut Cx<'_, Msg>) {
                     .look(secondary),
             );
             cx.add(Element::text(Key::name("keys"), &text.search_keys).look(secondary));
+        },
+    );
+}
+
+/// Activity, with a warn dot while an interrupted job waits for Resolve (a running job's accent dot
+/// joins with A6, which starts jobs).
+fn activity_button(app: &App, name: &str, interrupted_name: &str, cx: &mut Cx<'_, Msg>) {
+    let interrupted = app.history.target.is_some()
+        && app.history.target == app.targets.active
+        && app.history.interrupted() > 0;
+    if !interrupted {
+        icon_button(
+            BAR_ACTIVITY,
+            Icon::History,
+            name,
+            Msg::Navigate(Route::Activity),
+            cx,
+        );
+        return;
+    }
+    // The count of interrupted jobs is in its name while the dot shows.
+    let name = if interrupted_name.is_empty() {
+        name
+    } else {
+        interrupted_name
+    };
+    cx.add_with(
+        Element::button(BAR_ACTIVITY, "", Msg::Navigate(Route::Activity))
+            .name(name)
+            .tooltip(name)
+            .style(Style {
+                align: Align::Start,
+                justify: Justify::Center,
+                min: Size {
+                    w: shell::TITLE_ICON_BUTTON,
+                    h: shell::TITLE_ICON_BUTTON,
+                },
+                padding: Insets::xy(0.0, tokens::SPACE[2]),
+                ..row(0.0)
+            })
+            .look(Look::SUBTLE),
+        |cx| {
+            cx.add(Element::glyph(Key::name("glyph"), Icon::History));
+            // Beside the glyph's top right: the layout has no overlay.
+            cx.add(
+                Element::stack(Key::name("dot"))
+                    .style(Style {
+                        width: Dim::Fixed(shell::BADGE_DOT),
+                        height: Dim::Fixed(shell::BADGE_DOT),
+                        ..Style::default()
+                    })
+                    .look(Look {
+                        fill: Some(Tone::Warn),
+                        radius: Radius::Pill,
+                        ..Look::PLAIN
+                    }),
+            );
         },
     );
 }
@@ -791,23 +898,136 @@ fn page(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
             }
             match app.route {
                 Route::Overview => overview(text, cx),
-                Route::Activity => {
-                    cx.add(
-                        Element::text(Key::name("empty"), &text.activity_empty)
-                            .text_style(TextStyle {
-                                wrap: true,
-                                ..BODY_TEXT
-                            })
-                            .look(Look {
-                                ink: Tone::TextSecondary,
-                                ..Look::PLAIN
-                            }),
-                    );
-                }
+                Route::Activity => activity(app, &text.activity, cx),
                 Route::Settings => appearance(app, text, cx),
             }
         },
     );
+}
+
+/// Activity: the intro, then the active target's history, newest first: each job's title over its
+/// time and changes, and its state as a badge. Undo and Resolve join with A6's drawer (A5.10
+/// item 3).
+fn activity(app: &App, text: &ActivityText, cx: &mut Cx<'_, Msg>) {
+    let secondary = Look {
+        ink: Tone::TextSecondary,
+        ..Look::PLAIN
+    };
+    let wrapped = TextStyle {
+        wrap: true,
+        ..BODY_TEXT
+    };
+    cx.add(
+        Element::text(Key::name("intro"), &text.intro)
+            .text_style(wrapped)
+            .look(secondary),
+    );
+    cx.add(
+        Element::text(Key::name("history-title"), &text.history)
+            .text_style(SECTION)
+            .heading(2),
+    );
+    let history = &app.history;
+    if history.target.is_none() || history.target != app.targets.active {
+        // The journal is being read: nothing to show yet.
+        return;
+    }
+    let (line, look) = if history.unreadable {
+        (
+            &text.unreadable,
+            Look {
+                ink: Tone::Warn,
+                ..Look::PLAIN
+            },
+        )
+    } else if history.rows.is_empty() {
+        (&text.empty, secondary)
+    } else {
+        history_table(app, text, cx);
+        return;
+    };
+    cx.add(
+        Element::text(Key::name("history-line"), line)
+            .text_style(wrapped)
+            .look(look),
+    );
+}
+
+fn history_current(event: TableEvent) -> Msg {
+    match event {
+        TableEvent::Current(row) | TableEvent::Activate(row) => Msg::HistoryCurrent(row),
+        // Not sortable, no columns to hide or fit, nothing to check.
+        _ => Msg::Ignored,
+    }
+}
+
+fn history_table(app: &App, text: &ActivityText, cx: &mut Cx<'_, Msg>) {
+    let history = &app.history;
+    let columns = [
+        Column {
+            id: ColumnId(0),
+            header: &text.columns[0],
+            width: Track::Share(1.0),
+            min: tokens::picker::NAME_MIN,
+            align: Align::Start,
+            mono: false,
+            sort: None,
+            hideable: false,
+        },
+        Column {
+            id: ColumnId(1),
+            header: &text.columns[1],
+            width: Track::Fixed(tokens::picker::MODIFIED_W),
+            min: tokens::picker::MODIFIED_MIN,
+            align: Align::Start,
+            mono: false,
+            sort: None,
+            hideable: false,
+        },
+    ];
+    let table = Table {
+        rows: u32::try_from(history.rows.len()).unwrap_or(u32::MAX),
+        lines: RowLines::Two,
+        groups: &[],
+        columns: &columns,
+        widths: &[],
+        hidden: &[],
+        sorted: None,
+        sort_status: ["", ""],
+        checks: None,
+        current: history.current,
+        status: None,
+        context: false,
+        on: history_current,
+    };
+    let grid = Element::table(HISTORY)
+        .style(Style {
+            grow: 1.0,
+            ..column(0.0)
+        })
+        .name(&text.history);
+    cx.table(grid, &table, |at, cells: &mut Cells<'_>| {
+        let i = at as usize;
+        if let (Some(row), Some([title, meta, state])) = (history.rows.get(i), text.rows.get(i)) {
+            cells.two(title, meta);
+            let tone = match row.state {
+                _ if row.undone_by.is_some() => BadgeTone::Neutral,
+                JobState::Completed | JobState::Cancelled => BadgeTone::Neutral,
+                JobState::Aborted | JobState::Interrupted => BadgeTone::Caution,
+            };
+            cells.badge(state, tone);
+        }
+        // Keyed by the job's time, so a row keeps its key as newer jobs come in above it.
+        let key = history
+            .rows
+            .get(i)
+            .map_or(u64::from(at), |r| r.job.time().0);
+        Row {
+            key: RowKey(key),
+            check: None,
+            locked: "",
+        }
+    });
 }
 
 /// Overview: the active target's facts.

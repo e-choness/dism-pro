@@ -6,10 +6,12 @@
 //! the switcher; 5c the preferences' messages, the commands (`command`) and the palette. Activity
 //! and the drawer join in 5d and 3.3.
 
+use dpro_core::id::JobId;
+
 use crate::{
     Rev,
     command::{self, CommandId, EntryRef},
-    engine::{EngineCommand, EngineEvent, TargetKey},
+    engine::{EngineCommand, EngineEvent, HistoryRow, JobState, TargetKey},
     palette::PaletteVm,
     picker::ListRequest,
     prefs::{Glass, ThemePref, UiState},
@@ -83,6 +85,14 @@ pub enum Msg {
     Picker(PickerMsg),
     /// `[≡]` below the rail's breakpoint: the collapsed rail shows in full, or collapses again.
     RailOpen,
+    /// Activity's history table: this row is current.
+    HistoryCurrent(u32),
+    /// An event the app has no use for (a table's sort or column events where those are off).
+    Ignored,
+    /// The toast's View: Activity opens, and the toast goes.
+    ToastView,
+    /// The toast's Dismiss, Esc in it, or its hide.
+    ToastDismiss,
 }
 
 /// The palette's messages.
@@ -156,6 +166,33 @@ pub enum Effect {
     List(ListRequest),
 }
 
+/// Activity's history: a target's journal, as the bridge last read it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct History {
+    /// Whose rows these are: the active target's once its journal is read.
+    pub target: Option<TargetKey>,
+    /// Newest first.
+    pub rows: Vec<HistoryRow>,
+    /// The journal folder couldn't be read.
+    pub unreadable: bool,
+    /// The table's current row.
+    pub current: Option<u32>,
+    /// Bumped when the rows change, so the binary formats them again.
+    pub rev: Rev,
+}
+
+impl History {
+    /// The interrupted jobs among the rows, which Resolve will handle: the Activity button's
+    /// warn dot.
+    #[must_use]
+    pub fn interrupted(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|r| r.state == JobState::Interrupted)
+            .count()
+    }
+}
+
 /// The shell's state.
 #[derive(Debug)]
 #[allow(
@@ -180,6 +217,11 @@ pub struct App {
     pub palette: PaletteVm,
     /// Choose a folder…'s in-app picker, where there's no system dialog.
     pub sheet: PickerSheet,
+    pub history: History,
+    /// The interrupted job the toast tells of, until it's dismissed (`shell-interrupted-toast`).
+    pub toast: Option<JobId>,
+    /// The toast told of an interrupted job this session: it says so once.
+    toasted: bool,
     pub rev: Rev,
 }
 
@@ -199,6 +241,9 @@ impl App {
             rail_open: false,
             palette: PaletteVm::default(),
             sheet: PickerSheet::default(),
+            history: History::default(),
+            toast: None,
+            toasted: false,
             rev: Rev::default(),
         }
     }
@@ -208,8 +253,19 @@ impl App {
         fx.push(Effect::Engine(EngineCommand::Discover));
     }
 
-    /// Handles `msg`, pushing what it needs done into `fx`.
+    /// Handles `msg`, pushing what it needs done into `fx`. The engine's events, which a wake
+    /// drains by the dozen (U27, `shell::engine_drain`), go straight to [`engine`](Self::engine);
+    /// the user's messages through the rest, out of line.
+    #[inline]
     pub fn update(&mut self, msg: Msg, fx: &mut Vec<Effect>) {
+        match msg {
+            Msg::Engine(event) => self.engine(event, fx),
+            msg => self.user(msg, fx),
+        }
+    }
+
+    #[inline(never)]
+    fn user(&mut self, msg: Msg, fx: &mut Vec<Effect>) {
         match msg {
             Msg::Navigate(route) => {
                 if self.rail_open {
@@ -248,22 +304,64 @@ impl App {
             Msg::Prefs(msg) => self.prefs(msg, fx),
             Msg::Command(id) => self.run(id, fx),
             Msg::Palette(msg) => self.palette(msg, fx),
+            Msg::Ignored => {}
+            Msg::ToastView => {
+                self.toast = None;
+                self.update(Msg::Navigate(Route::Activity), fx);
+            }
+            Msg::ToastDismiss => self.toast = None,
+            Msg::HistoryCurrent(row) => {
+                if (row as usize) < self.history.rows.len() {
+                    self.history.current = Some(row);
+                    self.rev.bump();
+                }
+            }
             Msg::RailOpen => {
                 self.rail_open = !self.rail_open;
                 self.rev.bump();
             }
-            Msg::Picker(msg) => {
-                match self.sheet.update(msg) {
-                    SheetStep::Nothing => {}
-                    SheetStep::List(request) => fx.push(Effect::List(request)),
-                    SheetStep::Chose(path) => {
-                        let path = path.to_string_lossy().into_owned();
-                        self.target(TargetMsg::Folder(path), fx);
-                    }
-                }
-                self.rev.bump();
+            Msg::Picker(msg) => self.picker(msg, fx),
+        }
+    }
+
+    /// The in-app picker's message. Out of line, as [`history`](Self::history) is: the engine's
+    /// drain stays as small as it was (U27, `shell::engine_drain`).
+    #[inline(never)]
+    fn picker(&mut self, msg: PickerMsg, fx: &mut Vec<Effect>) {
+        match self.sheet.update(msg) {
+            SheetStep::Nothing => {}
+            SheetStep::List(request) => fx.push(Effect::List(request)),
+            SheetStep::Chose(path) => {
+                let path = path.to_string_lossy().into_owned();
+                self.target(TargetMsg::Folder(path), fx);
             }
         }
+        self.rev.bump();
+    }
+
+    /// A target's journal came. A late answer for a target no longer active is dropped; the
+    /// first one this session holding an interrupted job raises the toast.
+    #[inline(never)]
+    fn history(&mut self, target: TargetKey, rows: Option<Vec<HistoryRow>>) {
+        if self.targets.active != Some(target) {
+            return;
+        }
+        self.history.target = Some(target);
+        self.history.unreadable = rows.is_none();
+        self.history.rows = rows.unwrap_or_default();
+        self.history.rev.bump();
+        if !self.toasted
+            && let Some(r) = self
+                .history
+                .rows
+                .iter()
+                .find(|r| r.state == JobState::Interrupted)
+        {
+            self.toasted = true;
+            self.toast = Some(r.job);
+        }
+        let len = self.history.rows.len();
+        self.history.current = self.history.current.filter(|&c| (c as usize) < len);
     }
 
     /// Runs command `id` if it's available now.
@@ -413,7 +511,8 @@ impl App {
                 self.targets.not_windows = Some(spec);
                 self.targets.rev.bump();
             }
-            // Jobs arrive in slice 5d.
+            EngineEvent::History { target, rows } => self.history(target, rows),
+            // Jobs start from A6's drawer (3.3); 5d draws what the bridge reports.
             EngineEvent::Progress { .. } => {}
             EngineEvent::Stopped => self.stopped = true,
         }

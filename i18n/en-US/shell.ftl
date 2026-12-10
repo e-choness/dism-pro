@@ -44,6 +44,19 @@ shell-rail-hide = Hide page names
 ## Activity, until jobs reach it (slice 5d).
 
 shell-activity-empty = Changes DISM Pro makes will show here.
+shell-activity-intro = Everything DISM Pro changes is recorded before it happens.
+# The Activity button's name while jobs that were interrupted wait to be resolved. $count (Number)
+shell-activity-button-interrupted = Activity, interrupted jobs: { $count }
+shell-history-title = History
+shell-history-col-job = Job
+shell-history-col-state = State
+# $when (String) - when the job started, as fmt-utc writes it; $changes (Number) - changes it applied
+shell-history-meta = { $when } · changes applied: { $changes }
+shell-history-undone = Undone
+shell-history-empty = Nothing has been changed on this target yet.
+shell-history-unreadable = This target's journal can't be read. DISM Pro needs to run as an administrator to read it.
+# $job (String) - the job's title, as Activity lists it
+shell-interrupted-toast = “{ $job }” was interrupted. Activity shows what was applied.
 
 ## Settings › Appearance.
 

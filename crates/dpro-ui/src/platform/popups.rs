@@ -406,7 +406,8 @@ impl<P: Model> Host<P> {
             | Event::Frame
             | Event::ContextMenu(_)
             | Event::Volumes
-            | Event::History(_) => {
+            | Event::History(_)
+            | Event::EndSession => {
                 return false;
             }
         };

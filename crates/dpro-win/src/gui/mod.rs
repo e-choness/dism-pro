@@ -250,6 +250,9 @@ pub enum Event {
     /// (`WM_APPCOMMAND`'s `APPCOMMAND_BROWSER_BACKWARD` and `_FORWARD`, TD-0009 A5.4). Return
     /// `true` if it was used; otherwise Windows offers it to the parent.
     History(bool),
+    /// The session is ending though a shutdown block was set ([`WindowCx::block_shutdown`]):
+    /// cancel what runs. The process ends soon after this returns.
+    EndSession,
 }
 
 /// The canvas for one paint: the window's pixels, premultiplied BGRA (`0xAARRGGBB`), row after row

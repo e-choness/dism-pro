@@ -10,22 +10,24 @@ use std::fmt::Display;
 
 use dpro_app::{
     Rev,
-    app::{App, Effect, FrameCmd, Msg, PaletteMsg, Route, TargetMsg},
+    app::{App, Effect, FrameCmd, History, Msg, PaletteMsg, Route, TargetMsg},
     command::{self, Accel, AccelKey, EntryRef},
-    engine::{EngineEvent, TargetKey, TargetRow},
+    engine::{EngineEvent, JobState, TargetKey, TargetRow},
     palette::{PaletteEntry, PaletteVm},
     picker::{FsLister, ListError, Lister},
     prefs::{Glass, Placement, ThemePref},
     sheet::{PickerMsg, PickerSheet, SheetError},
     targets::{PillState, TargetsVm},
 };
-use dpro_cli_fmt::messages::Messages;
+use dpro_cli_fmt::{messages::Messages, units::format_utc};
 use dpro_core::target::Target;
 use dpro_ui::{
     Cx, Key, KeyCode, KeyEvent, Popup, PopupKind, Scheme,
     materials::GlassPref,
     platform::{Model, Waker},
-    views::shell::{self as shell_view, PaletteText, Part, PickerText, ShellText, view},
+    views::shell::{
+        self as shell_view, ActivityText, PaletteText, Part, PickerText, ShellText, ToastText, view,
+    },
 };
 use dpro_win::gui::{
     NcHit, WindowCmd, WindowPlacement,
@@ -38,12 +40,16 @@ use crate::{
     state,
 };
 
-/// The en-US catalog: `ui.ftl` and `shell.ftl`, until A7's pipeline loads Fluent (roadmap 3.4).
+/// The en-US catalog: `ui.ftl`, `shell.ftl` and `cli.ftl` (ops, job states, badges), until A7's
+/// pipeline loads Fluent (roadmap 3.4).
 pub(crate) fn catalog() -> Messages {
     Messages::parse(concat!(
         include_str!("../../../i18n/en-US/ui.ftl"),
         "\n",
         include_str!("../../../i18n/en-US/shell.ftl"),
+        "\n",
+        // The ops' titles, jobs' states and badges the CLI shares.
+        include_str!("../../../i18n/en-US/cli.ftl"),
     ))
 }
 
@@ -69,6 +75,8 @@ pub(crate) struct Shell {
     last_path: String,
     /// The in-app picker's lister, once the window's waker came.
     lister: Option<FsLister>,
+    /// The history revision Activity's rows were formatted for.
+    activity_rev: Option<Rev>,
 }
 
 impl Shell {
@@ -88,6 +96,7 @@ impl Shell {
             pick_title: String::new(),
             last_path: String::new(),
             lister: None,
+            activity_rev: None,
         };
         shell.app.start(&mut shell.fx);
         shell.effects();
@@ -180,6 +189,20 @@ impl Shell {
             self.last_path = folder(&row.target);
         }
         picker_text(m, &self.app.sheet, &mut self.text.picker);
+        if self.activity_rev != Some(self.app.history.rev) {
+            self.activity_rev = Some(self.app.history.rev);
+            history_lines(m, &self.app.history, &mut self.text.activity.rows);
+            toast_text(m, &self.app, &mut self.text.toast);
+            let interrupted = self.app.history.interrupted();
+            self.text.activity_button = if interrupted == 0 {
+                String::new()
+            } else {
+                m.get(
+                    "shell-activity-button-interrupted",
+                    &[("count", &interrupted)],
+                )
+            };
+        }
         let t = &mut self.text;
         t.title = m.text("shell-title");
         t.nav = [
@@ -199,27 +222,7 @@ impl Shell {
         } else {
             "shell-rail-hide"
         });
-        t.activity_empty = m.text("shell-activity-empty");
-        t.appearance = m.text("shell-settings-appearance");
-        t.theme = m.text("shell-settings-theme");
-        t.themes = [
-            m.text("shell-settings-theme-system"),
-            m.text("shell-settings-theme-light"),
-            m.text("shell-settings-theme-dark"),
-        ];
-        t.glass = m.text("shell-settings-glass");
-        t.title_bar_region = m.text("shell-landmark-title-bar");
-        t.caption = [
-            m.text("shell-caption-minimize"),
-            m.text("shell-caption-maximize"),
-            m.text("shell-caption-restore"),
-            m.text("shell-caption-close"),
-        ];
-        t.search = m.text("shell-search-placeholder");
-        t.search_keys = command::get(command::PALETTE.0)
-            .and_then(|c| c.accel)
-            .map(|a| accel_text(m, a))
-            .unwrap_or_default();
+        fixed_text(m, t);
         t.refresh = m.text("shell-target-refresh");
         t.choose_folder = m.text("shell-target-choose-folder");
         self.pick_title = m.text("ui-picker-folder-title");
@@ -397,6 +400,79 @@ fn folder_picked(picked: Picked) -> Msg {
     }
 }
 
+/// The strings that don't depend on the app's state: Activity's, Settings', the caption buttons'
+/// and the search box's.
+fn fixed_text(m: &Messages, t: &mut ShellText) {
+    t.activity_empty = m.text("shell-activity-empty");
+    activity_text(m, &mut t.activity);
+    t.appearance = m.text("shell-settings-appearance");
+    t.theme = m.text("shell-settings-theme");
+    t.themes = [
+        m.text("shell-settings-theme-system"),
+        m.text("shell-settings-theme-light"),
+        m.text("shell-settings-theme-dark"),
+    ];
+    t.glass = m.text("shell-settings-glass");
+    t.title_bar_region = m.text("shell-landmark-title-bar");
+    t.caption = [
+        m.text("shell-caption-minimize"),
+        m.text("shell-caption-maximize"),
+        m.text("shell-caption-restore"),
+        m.text("shell-caption-close"),
+    ];
+    t.search = m.text("shell-search-placeholder");
+    t.search_keys = command::get(command::PALETTE.0)
+        .and_then(|c| c.accel)
+        .map(|a| accel_text(m, a))
+        .unwrap_or_default();
+}
+
+/// The interrupted job's toast, if it shows: its op's title and `shell-interrupted-toast`.
+fn toast_text(m: &Messages, app: &App, t: &mut ToastText) {
+    let Some(row) = app
+        .toast
+        .and_then(|job| app.history.rows.iter().find(|r| r.job == job))
+    else {
+        return;
+    };
+    t.region = m.text("ui-toast-region");
+    t.title = m.text(&format!("op-{}", row.op.replace('.', "-")));
+    t.line = m.get("shell-interrupted-toast", &[("job", &t.title)]);
+    t.view = m.text("ui-toast-view");
+    t.dismiss = m.text("ui-toast-dismiss");
+}
+
+/// Activity's own strings.
+fn activity_text(m: &Messages, a: &mut ActivityText) {
+    a.intro = m.text("shell-activity-intro");
+    a.history = m.text("shell-history-title");
+    a.empty = m.text("shell-history-empty");
+    a.unreadable = m.text("shell-history-unreadable");
+    a.columns = [
+        m.text("shell-history-col-job"),
+        m.text("shell-history-col-state"),
+    ];
+}
+
+/// Each history row's title (its op's `op-*`), its time and changes, and its state's word.
+fn history_lines(m: &Messages, history: &History, out: &mut Vec<[String; 3]>) {
+    out.clear();
+    for row in &history.rows {
+        let title = m.text(&format!("op-{}", row.op.replace('.', "-")));
+        let when = format_utc(row.created, m);
+        let args: [(&str, &dyn Display); 2] = [("when", &when), ("changes", &row.applied)];
+        let meta = m.get("shell-history-meta", &args);
+        let state = match row.state {
+            _ if row.undone_by.is_some() => m.text("shell-history-undone"),
+            JobState::Completed => m.text("job-status-completed"),
+            JobState::Cancelled => m.text("job-status-cancelled"),
+            JobState::Aborted => m.text("job-status-aborted"),
+            JobState::Interrupted => m.text("ui-badge-partial"),
+        };
+        out.push([title, meta, state]);
+    }
+}
+
 /// The in-app picker's strings, its error's and its drives' lines.
 fn picker_text(m: &Messages, sheet: &PickerSheet, t: &mut PickerText) {
     t.title = m.text("ui-picker-folder-title");
@@ -569,6 +645,15 @@ impl Model for Shell {
             self.app.prefs.placement = Some(placement);
             state::save(&self.app.prefs).ok();
         }
+    }
+
+    /// The interrupted job's toast, until it's dismissed.
+    fn toast(&self) -> bool {
+        self.app.toast.is_some()
+    }
+
+    fn toast_view(&self, cx: &mut Cx<'_, Msg>) {
+        shell_view::toast(&self.app, &self.text, cx);
     }
 
     /// Settings › Appearance's theme.

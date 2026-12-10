@@ -676,3 +676,176 @@ fn narrow_widths_collapse_the_rail_hide_the_title_and_shrink_the_search_box() {
         "its tooltip"
     );
 }
+
+/// TD-0009 A5.5 (slice 5d): Activity lists the active target's journal, newest first, each job's
+/// title over its meta with its state as a badge; a late answer for another target is dropped;
+/// an unreadable journal says so.
+#[test]
+fn activity_lists_the_active_targets_history() {
+    use dpro_app::engine::{HistoryRow, JobState};
+    use dpro_core::{id::JobId, units::UnixMillis};
+    let mut app = App::new(UiState::default(), false);
+    let mut fx = Vec::new();
+    app.update(
+        Msg::Engine(EngineEvent::Targets {
+            rows: vec![TargetRow {
+                key: TargetKey(0),
+                target: Target::Online {
+                    windows_dir: PathBuf::from("C:\\Windows"),
+                },
+                facts: None,
+                readable: true,
+            }],
+            requested: None,
+        }),
+        &mut fx,
+    );
+    app.update(Msg::Navigate(Route::Activity), &mut fx);
+    let row = |n: u64, state| HistoryRow {
+        job: JobId::from_parts(UnixMillis(n), 0),
+        op: "features.enable".into(),
+        created: UnixMillis(n),
+        applied: 2,
+        state,
+        undone_by: None,
+    };
+    let history = |target, rows| Msg::Engine(EngineEvent::History { target, rows });
+    app.update(
+        history(TargetKey(9), Some(vec![row(1, JobState::Completed)])),
+        &mut fx,
+    );
+    assert_eq!(
+        app.history.target, None,
+        "another target's answer is dropped"
+    );
+    app.update(
+        history(
+            TargetKey(0),
+            Some(vec![
+                row(2, JobState::Interrupted),
+                row(1, JobState::Completed),
+            ]),
+        ),
+        &mut fx,
+    );
+    assert_eq!(app.history.interrupted(), 1);
+    let mut t = text("This PC");
+    t.activity.history = "History".into();
+    t.activity.rows = vec![
+        [
+            "Enable Windows features".into(),
+            "today · 2".into(),
+            "Partially applied".into(),
+        ],
+        [
+            "Enable Windows features".into(),
+            "earlier · 2".into(),
+            "Completed".into(),
+        ],
+    ];
+    let mut ui = built(&app, &t);
+    // The rows build once a layout has sized the table's viewport.
+    ui.build(|cx| view(&app, &t, cx));
+    ui.layout(&mut FakeText);
+    let page = [shell::BODY, shell::PAGE];
+    assert!(
+        ui.find(&[page[0], page[1], shell::HISTORY]).is_some(),
+        "the history table"
+    );
+    // Cells aren't nodes: a client reads them from the accessibility tree.
+    let texts = a11y_texts(&mut ui);
+    let activity = [shell::TITLE_BAR, shell::BAR_ACTIVITY];
+    let dot = [activity[0], activity[1], Key::name("dot")];
+    assert!(ui.find(&dot).is_some(), "an interrupted job dots Activity");
+    t.activity_button = "Activity, interrupted jobs: 1".into();
+    let mut named = built(&app, &t);
+    assert_eq!(
+        a11y_label(&mut named, &activity).as_deref(),
+        Some("Activity, interrupted jobs: 1")
+    );
+    for want in ["Partially applied", "Completed", "today · 2"] {
+        assert!(texts.iter().any(|s| s == want), "{want:?} in {texts:?}");
+    }
+
+    app.update(history(TargetKey(0), None), &mut fx);
+    t.activity.unreadable = "This target's journal can't be read.".into();
+    let ui = built(&app, &t);
+    assert!(ui.find(&[page[0], page[1], shell::HISTORY]).is_none());
+    assert_eq!(
+        shown(&ui, &[page[0], page[1], Key::name("history-line")]),
+        "This target's journal can't be read."
+    );
+}
+
+/// Every name and description a client sees.
+fn a11y_texts(ui: &mut Ui<Msg>) -> Vec<String> {
+    let tree = ui.a11y_tree();
+    tree.nodes
+        .iter()
+        .flat_map(|(_, n)| [n.label(), n.description()])
+        .flatten()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The name a client sees on the node at `path`.
+fn a11y_label(ui: &mut Ui<Msg>, path: &[Key]) -> Option<String> {
+    let id = ui.find(path)?;
+    let tree = ui.a11y_tree();
+    tree.nodes
+        .iter()
+        .find(|(ak, _)| ui.a11y_node(*ak) == Some(id))
+        .and_then(|(_, n)| n.label().map(str::to_owned))
+}
+
+/// TD-0009 A5.5 (slice 5d): the first history with an interrupted job raises a warning toast,
+/// once a session; View opens Activity and takes the toast away.
+#[test]
+fn an_interrupted_job_raises_one_toast_whose_view_opens_activity() {
+    use dpro_app::engine::{HistoryRow, JobState};
+    use dpro_core::{id::JobId, units::UnixMillis};
+    let mut app = App::new(UiState::default(), false);
+    let mut fx = Vec::new();
+    app.update(
+        Msg::Engine(EngineEvent::Targets {
+            rows: vec![TargetRow {
+                key: TargetKey(0),
+                target: Target::Online {
+                    windows_dir: PathBuf::from("C:\\Windows"),
+                },
+                facts: None,
+                readable: true,
+            }],
+            requested: None,
+        }),
+        &mut fx,
+    );
+    let job = JobId::from_parts(UnixMillis(5), 0);
+    let interrupted = || {
+        Msg::Engine(EngineEvent::History {
+            target: TargetKey(0),
+            rows: Some(vec![HistoryRow {
+                job,
+                op: "features.enable".into(),
+                created: UnixMillis(5),
+                applied: 1,
+                state: JobState::Interrupted,
+                undone_by: None,
+            }]),
+        })
+    };
+    app.update(interrupted(), &mut fx);
+    assert_eq!(app.toast, Some(job));
+    let mut t = text("This PC");
+    t.toast.title = "Enable Windows features".into();
+    t.toast.view = "View".into();
+    let mut ui = Ui::new(Size { w: 360.0, h: 120.0 }, 1.0, Motion::STANDARD);
+    ui.build(|cx| shell::toast(&app, &t, cx));
+    ui.layout(&mut FakeText);
+    assert!(a11y_texts(&mut ui).iter().any(|s| s == "View"));
+
+    app.update(Msg::ToastView, &mut fx);
+    assert_eq!((app.toast, app.route), (None, Route::Activity));
+    app.update(interrupted(), &mut fx);
+    assert_eq!(app.toast, None, "once a session");
+}
