@@ -11,7 +11,10 @@ use std::{
 
 use dpro_core::units::UnixMillis;
 
-use crate::{paths, registry::Value};
+use crate::{
+    paths,
+    registry::{Hive, RegistryView, Value},
+};
 
 /// CBS's key, relative to `HKLM\SOFTWARE` (or an offline image's `SOFTWARE` hive).
 pub const CBS_KEY: &str = r"Microsoft\Windows\CurrentVersion\Component Based Servicing";
@@ -86,6 +89,33 @@ impl Stamp {
     pub fn is_usable(&self) -> bool {
         self.cbs.is_some() || self.sessions.is_some()
     }
+
+    /// The stamp of a target whose `SOFTWARE` hive `reg` shows (online or offline); a value that
+    /// can't be read leaves out the CBS pair, as [`read`](Self::read) does.
+    #[must_use]
+    pub fn of(reg: &impl RegistryView, windows_dir: &Path, volume_root: &Path) -> Self {
+        let cbs = STAMP_VALUES.map(|name| reg.value(Hive::Software, CBS_KEY, name));
+        Self::read(cbs, windows_dir, volume_root)
+    }
+
+    /// What moved between this stamp and `now` (TD-0009 A6.5): the CBS pair or `Sessions.xml`
+    /// (servicing changed the target), and the journal folder (a DISM Pro job ran on it).
+    #[must_use]
+    pub fn changed(&self, now: &Self) -> StampChange {
+        StampChange {
+            servicing: self.cbs != now.cbs || self.sessions != now.sessions,
+            journal: self.journal != now.journal,
+        }
+    }
+}
+
+/// What moved between two [`Stamp`]s.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StampChange {
+    /// The CBS pair or `Sessions.xml`: servicing changed the target.
+    pub servicing: bool,
+    /// The journal folder: a DISM Pro job, from any process, ran on the target.
+    pub journal: bool,
 }
 
 #[derive(Debug)]

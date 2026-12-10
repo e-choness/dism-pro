@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod actor;
+pub mod basis;
 mod crc32c;
 pub mod discover;
 #[cfg(windows)]
@@ -19,6 +20,7 @@ pub mod paths;
 pub mod purge;
 pub mod regf;
 pub mod registry;
+pub mod request;
 pub mod servicing;
 pub mod target_spec;
 pub mod undo;
