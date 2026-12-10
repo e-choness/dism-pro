@@ -456,4 +456,103 @@ mod tests {
             assert!(p(bad).is_err(), "{bad}");
         }
     }
+
+    /// The request a parsed command plans, for the round trip below.
+    fn op_request(cli: &Cli) -> Option<dpro_engine::request::OpRequest> {
+        use dpro_engine::request::OpRequest as R;
+        let g = &cli.global;
+        Some(match &cli.command {
+            Command::FeaturesSet { enable, names } => R::Features {
+                names: names.clone(),
+                enable: *enable,
+            },
+            Command::PackagesRemove(identities) => R::PackagesRemove {
+                identities: identities.clone(),
+            },
+            Command::DriversAdd {
+                paths,
+                recurse,
+                force_unsigned,
+            } => R::DriversAdd {
+                paths: paths.clone(),
+                recurse: *recurse,
+                force_unsigned: *force_unsigned,
+            },
+            Command::DriversRemove {
+                names,
+                allow_boot_critical,
+            } => R::DriversRemove {
+                published: names.clone(),
+                allow_boot_critical: *allow_boot_critical,
+            },
+            Command::HealthRestore => R::HealthRestore {
+                sources: g.sources.clone(),
+                limit_access: g.limit_access,
+            },
+            Command::Purge => R::Purge,
+            Command::JournalUndo(JournalRef::Id(job)) => R::Undo { job: *job },
+            _ => return None,
+        })
+    }
+
+    /// TD-0009 A6.9: every request's `cli_args`, after `--target online`, parse back to the same
+    /// request, with the CLI asking (no `--yes`): the drawer's command box plans what it shows.
+    #[test]
+    fn every_requests_cli_args_parse_back_to_it() {
+        use dpro_engine::request::OpRequest as R;
+        let s = |v: &[&str]| v.iter().map(|&x| x.to_owned()).collect::<Vec<_>>();
+        let requests = [
+            R::Features {
+                names: s(&["TelnetClient", "Microsoft-Hyper-V-All"]),
+                enable: true,
+            },
+            R::Features {
+                names: s(&["-starts-with-a-dash"]),
+                enable: false,
+            },
+            R::PackagesRemove {
+                identities: s(&["Package_for_KB5000001~31bf3856ad364e35~amd64~~10.0.1.0"]),
+            },
+            R::DriversAdd {
+                paths: vec![
+                    PathBuf::from(r"C:\drivers\net.inf"),
+                    PathBuf::from(r"D:\more"),
+                ],
+                recurse: true,
+                force_unsigned: true,
+            },
+            R::DriversAdd {
+                paths: vec![PathBuf::from("a.inf")],
+                recurse: false,
+                force_unsigned: false,
+            },
+            R::DriversRemove {
+                published: s(&["oem12.inf"]),
+                allow_boot_critical: true,
+            },
+            R::HealthRestore {
+                sources: vec![
+                    PathBuf::from(r"E:\sources\install.wim"),
+                    PathBuf::from("F:"),
+                ],
+                limit_access: true,
+            },
+            R::HealthRestore {
+                sources: vec![],
+                limit_access: false,
+            },
+            R::Purge,
+            R::Undo {
+                job: JobId::from_parts(dpro_core::units::UnixMillis(1_765_000_000_000), 7),
+            },
+        ];
+        for r in requests {
+            let mut args: Vec<OsString> = vec!["--target".into(), "online".into()];
+            args.extend(r.cli_args().unwrap().iter().map(|a| OsString::from(&**a)));
+            let cli = parse(args).unwrap_or_else(|e| panic!("{r:?}: {e:?}"));
+            assert_eq!(cli.global.mode, ApplyMode::Ask, "{r:?}");
+            assert_eq!(cli.global.target, TargetSel::Online);
+            assert_eq!(op_request(&cli).as_ref(), Some(&r));
+        }
+    }
 }
