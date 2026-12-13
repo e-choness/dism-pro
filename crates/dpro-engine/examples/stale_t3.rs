@@ -118,6 +118,22 @@ mod probe {
             enable: !enabled,
         };
         let token = CancelToken::new();
+        {
+            use dpro_engine::facade::FacadeTarget as _;
+            let t = Instant::now();
+            let reg = f.target().registry();
+            say!("target registry(): {} in {:?}", reg.is_some(), t.elapsed());
+            let t = Instant::now();
+            let direct = f.target_mut().plan(&flip(), &token);
+            say!(
+                "target plan(): {:?} in {:?}",
+                direct.as_ref().map(|p| p.changes().len()),
+                t.elapsed()
+            );
+            let t = Instant::now();
+            let reg = f.target().registry();
+            say!("target registry() after: {} in {:?}", reg.is_some(), t.elapsed());
+        }
 
         // A6.3 verify 1: servicing from DISM.exe makes the plan stale.
         let (stale, _) = timed("plan", || f.plan(flip(), &token)).map_err(|e| format!("{e:?}"))?;
