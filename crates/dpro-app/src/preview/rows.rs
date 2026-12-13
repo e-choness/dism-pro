@@ -25,7 +25,7 @@ pub enum UndoClass {
 }
 
 /// The tab's texts in the window's locale, resolved once per locale.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActionLabels {
     /// By [`dpro_core::plan::ChangeKind::action_index`].
     pub actions: [Box<str>; ACTIONS],

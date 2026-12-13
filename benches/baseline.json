@@ -110,7 +110,9 @@
     "crates/dpro-ui/benches/ir.rs popup::open.palette": 1283258,
     "crates/dpro-ui/benches/ir.rs preview::preview_event.hold_tick": 37716,
     "crates/dpro-ui/benches/ir.rs preview::preview_event.open_100k": 144534,
+    "crates/dpro-ui/benches/ir.rs preview::preview_event.scroll_page_100k": 12541,
     "crates/dpro-ui/benches/ir.rs preview::preview_event.started": 16832,
+    "crates/dpro-ui/benches/ir.rs preview::preview_event.tab_changes_100k": 68992,
     "crates/dpro-ui/benches/ir.rs preview::preview_event.typed_key": 84441,
     "crates/dpro-ui/benches/ir.rs table::fling.frames": 249750445
   }

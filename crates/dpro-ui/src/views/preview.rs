@@ -11,7 +11,7 @@
 
 use dpro_app::{
     app::Msg,
-    preview::{PreviewMsg, PreviewState, PreviewTab, PreviewVm},
+    preview::{ActionLabels, PreviewMsg, PreviewState, PreviewTab, PreviewVm},
 };
 use dpro_core::plan::Confirmation;
 
@@ -49,6 +49,10 @@ pub const CLI_CODE: Key = Key::name("preview.cli.code");
 pub const ERROR: Key = Key::name("preview.error");
 /// The panel's action: Review again, or Try again.
 pub const ERROR_ACTION: Key = Key::name("preview.error.action");
+/// All changes' filter field.
+pub const FILTER: Key = Key::name("preview.filter");
+/// All changes' table.
+pub const CHANGES: Key = Key::name("preview.changes");
 /// "Confirm by typing instead", before Cancel.
 pub const TYPE_INSTEAD: Key = Key::name("preview.type-instead");
 /// The typed confirmation's field.
@@ -110,6 +114,16 @@ pub struct PreviewText {
     pub tabs: [String; 2],
     /// The Summary table's headers: `preview-col-group`, `preview-col-size`, `preview-col-undo`.
     pub columns: [String; 3],
+    /// All changes' headers: `preview-col-action`, `-object`, `-size`, `-undo`.
+    pub change_columns: [String; 4],
+    /// Its cells' action and undo labels (`change-*`, the undo classes').
+    pub labels: ActionLabels,
+    /// `preview-filter`: the filter field's name and placeholder.
+    pub filter: String,
+    /// `preview-filter-none`, while the filter matches nothing; else empty.
+    pub filter_none: String,
+    /// `preview-sorted-ascending`, `preview-sorted-descending`.
+    pub sort_status: [String; 2],
     /// `preview-planning`, `-building`, `-checking`, `-starting` or `-empty`; empty for none.
     pub status: String,
     pub groups: Vec<GroupText>,

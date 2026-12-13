@@ -27,6 +27,7 @@ pub use self::{
 use crate::{
     Rev,
     engine::{ApplyRefusal, EngineCommand, EngineEvent, PlanError, SharedPlan, TargetKey},
+    table::{ColumnId, Generation, Order, Query, TableModel},
 };
 
 /// The drawer's tabs.
@@ -126,6 +127,36 @@ pub enum PreviewMsg {
         busy: bool,
     },
     CopyCli,
+    /// All changes: this row is current.
+    ChangesCurrent(u32),
+    /// All changes: sort by this column; again, the other way.
+    ChangesSort(ColumnId),
+    /// All changes' filter: bytes `start..end` replaced by `insert`.
+    ChangesFilter {
+        start: u32,
+        end: u32,
+        insert: String,
+    },
+    /// The sort the host ran for [`PreviewEffect::SortChanges`].
+    ChangesSorted(Box<Sorted>),
+    /// The filter the host ran for [`PreviewEffect::FilterChanges`].
+    ChangesFiltered(Box<Filtered>),
+}
+
+/// A sort's result: every row of the plan once, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sorted {
+    pub generation: Generation,
+    pub by: (ColumnId, Order),
+    pub rows: Vec<u32>,
+}
+
+/// A filter's result: the rows that match, ascending.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Filtered {
+    pub generation: Generation,
+    pub query: Query,
+    pub rows: Vec<u32>,
 }
 
 /// What the drawer asks of the app.
@@ -145,6 +176,21 @@ pub enum PreviewEffect {
     /// The drawer closes, and focus returns to what opened it.
     Close,
     CopyText(String),
+    /// Sort All changes' rows (`PlanRows` over the plan, with the binary's labels): inline when
+    /// the table [runs inline](TableModel::runs_inline), else off the UI thread;
+    /// [`PreviewMsg::ChangesSorted`] brings them.
+    SortChanges {
+        generation: Generation,
+        by: (ColumnId, Order),
+        plan: SharedPlan,
+    },
+    /// Filter All changes' rows by `query`, as for a sort; [`PreviewMsg::ChangesFiltered`]
+    /// brings them.
+    FilterChanges {
+        generation: Generation,
+        query: Query,
+        plan: SharedPlan,
+    },
 }
 
 /// The plan under review.
@@ -173,6 +219,10 @@ pub struct PreviewVm {
     /// An `Open` that came while applying.
     queued: Option<Box<Open>>,
     cli: Option<CliText>,
+    /// All changes' table, made when the tab first opens (U31: nothing per change before).
+    changes: Option<Box<TableModel>>,
+    /// All changes' filter text.
+    filter: String,
     pub rev: Rev,
 }
 
@@ -185,6 +235,8 @@ impl PreviewVm {
             origin: open.origin,
             target: open.target,
             cli: cli_command(&open.spec, &open.op),
+            changes: None,
+            filter: String::new(),
             spec: open.spec,
             request: open.op,
             req: RequestId::next(),
@@ -264,6 +316,12 @@ impl PreviewVm {
                     fx.push(PreviewEffect::CopyText(cli.text.clone()));
                 }
             }
+            // MEASURE (slice 3.3c part 2): All changes lands with the code.
+            PreviewMsg::ChangesCurrent(_)
+            | PreviewMsg::ChangesSort(_)
+            | PreviewMsg::ChangesFilter { .. }
+            | PreviewMsg::ChangesSorted(_)
+            | PreviewMsg::ChangesFiltered(_) => {}
         }
     }
 
@@ -498,6 +556,18 @@ impl PreviewVm {
     #[must_use]
     pub const fn busy(&self) -> bool {
         self.busy
+    }
+
+    /// All changes' table, once the tab has opened.
+    #[must_use]
+    pub fn changes(&self) -> Option<&TableModel> {
+        self.changes.as_deref()
+    }
+
+    /// All changes' filter text.
+    #[must_use]
+    pub fn filter(&self) -> &str {
+        &self.filter
     }
 
     /// Whether Apply (or the hold) can send the approval now.

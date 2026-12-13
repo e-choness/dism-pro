@@ -31,13 +31,15 @@ use dpro_app::{
     app::Msg,
     engine::{EngineCommand, EngineEvent, SharedPlan, TargetKey},
     preview::{
-        GroupTitle, Open, PreviewEffect, PreviewModel, PreviewMsg, PreviewOrigin, PreviewState,
-        PreviewVm,
+        ActionLabels, Filtered, GroupTitle, Open, PlanRows, PreviewEffect, PreviewModel,
+        PreviewMsg, PreviewOrigin, PreviewState, PreviewVm, Sorted,
+        rows::{COL_ACTION, COL_SUBJECT},
     },
+    table::{FilterIndex, SortKeys},
 };
 use dpro_core::{
     id::JobId,
-    plan::{Confirmation, Plan},
+    plan::{ACTION_KEYS, Confirmation, Plan},
     request::OpRequest,
     review::{Approval, PlanId},
     target::Target,
@@ -118,7 +120,11 @@ impl Model {
         Self {
             plan,
             vm: None,
-            text: PreviewText::default(),
+            // The labels, as the binary resolves them once per locale.
+            text: PreviewText {
+                labels: labels(),
+                ..PreviewText::default()
+            },
             text_rev: None,
             approvals: Vec::new(),
             commands: 0,
@@ -194,6 +200,36 @@ impl Model {
                     self.copies += 1;
                     None
                 }
+                PreviewEffect::SortChanges {
+                    generation,
+                    by,
+                    plan,
+                } => {
+                    let labels = labels();
+                    let rows = PlanRows::new(&plan.0, &labels);
+                    let order = SortKeys::build(&rows, by.0).order(by.1);
+                    Some(PreviewMsg::ChangesSorted(Box::new(Sorted {
+                        generation,
+                        by,
+                        rows: order,
+                    })))
+                }
+                PreviewEffect::FilterChanges {
+                    generation,
+                    query,
+                    plan,
+                } => {
+                    let labels = labels();
+                    let rows = PlanRows::new(&plan.0, &labels);
+                    let index = FilterIndex::build(&rows, &[COL_ACTION, COL_SUBJECT]);
+                    let mut matched = Vec::new();
+                    index.filter(&query, None, &mut matched);
+                    Some(PreviewMsg::ChangesFiltered(Box::new(Filtered {
+                        generation,
+                        query,
+                        rows: matched,
+                    })))
+                }
             };
             if let (Some(msg), Some(vm)) = (reply, &mut self.vm) {
                 vm.update(msg, &mut self.fx);
@@ -248,6 +284,20 @@ fn size(b: Bytes) -> String {
     }
 }
 
+/// All changes' action and undo labels: the action's key, upper-cased, as an English stand-in.
+pub(crate) fn labels() -> ActionLabels {
+    ActionLabels {
+        actions: ACTION_KEYS.map(|k| k.to_uppercase().into_boxed_str()),
+        undo: [
+            "Undoable",
+            "Undoable 7 days",
+            "Undoable (best effort)",
+            "Permanent",
+        ]
+        .map(Into::into),
+    }
+}
+
 /// The drawer's text in English, as the binary resolves the catalog's (A6.4's copy).
 #[allow(
     clippy::too_many_lines,
@@ -255,11 +305,26 @@ fn size(b: Bytes) -> String {
 )]
 pub(crate) fn text(vm: &PreviewVm, t: &mut PreviewText) {
     let level = vm.confirm().level();
+    // The labels are resolved once per locale, as the binary does: kept across refreshes.
+    let kept = std::mem::take(&mut t.labels);
     *t = PreviewText {
         title: "Review changes".into(),
         target: "Target: This PC".into(),
         tabs: ["Summary".into(), String::new()],
         columns: ["Group".into(), "Size".into(), "Undo".into()],
+        change_columns: [
+            "Action".into(),
+            "Object".into(),
+            "Size".into(),
+            "Undo".into(),
+        ],
+        labels: if kept.actions[0].is_empty() {
+            labels()
+        } else {
+            kept
+        },
+        filter: "Filter changes".into(),
+        sort_status: ["Sorted ascending".into(), "Sorted descending".into()],
         cli_label: "Same action from the command line".into(),
         cli_copy: "Copy command".into(),
         close: "Close".into(),
@@ -275,10 +340,10 @@ pub(crate) fn text(vm: &PreviewVm, t: &mut PreviewText) {
         ..PreviewText::default()
     };
     t.status = match vm.state() {
-        PreviewState::Planning => "Working out what would change…".into(),
-        PreviewState::Building => "Counting changes…".into(),
-        PreviewState::Checking => "Checking that nothing changed since you reviewed…".into(),
-        PreviewState::Applying => "Checking for changes, then starting…".into(),
+        PreviewState::Planning => "Working out what would changeâ¦".into(),
+        PreviewState::Building => "Counting changesâ¦".into(),
+        PreviewState::Checking => "Checking that nothing changed since you reviewedâ¦".into(),
+        PreviewState::Applying => "Checking for changes, then startingâ¦".into(),
         PreviewState::Empty => "Nothing to do: it's already the way you asked.".into(),
         _ => String::new(),
     };
@@ -290,7 +355,7 @@ pub(crate) fn text(vm: &PreviewVm, t: &mut PreviewText) {
     t.tabs[1] = format!("All changes ({n})");
     if totals.unique_bytes.0 > 0 {
         t.figure = size(totals.unique_bytes);
-        t.caption = format!("to free · {n} items");
+        t.caption = format!("to free Â· {n} items");
     } else {
         t.figure = format!("{n} changes");
     }
@@ -333,7 +398,7 @@ pub(crate) fn text(vm: &PreviewVm, t: &mut PreviewText) {
             name,
             detail: g.action.map_or_else(
                 || format!("{} changes", g.changes),
-                |a| format!("{a} · {} items", g.changes),
+                |a| format!("{a} Â· {} items", g.changes),
             ),
             size: if g.unique_bytes.0 > 0 {
                 size(g.unique_bytes)
@@ -347,7 +412,7 @@ pub(crate) fn text(vm: &PreviewVm, t: &mut PreviewText) {
                     p => format!("{p} permanent"),
                 };
                 if g.restart > 0 {
-                    undo.push_str(" · Restart");
+                    undo.push_str(" Â· Restart");
                 }
                 undo
             },
@@ -390,6 +455,9 @@ pub(crate) fn text(vm: &PreviewVm, t: &mut PreviewText) {
             format!("Type {n} to apply all {n} changes")
         };
         t.apply = format!("Apply {n} changes");
+    }
+    if vm.changes().is_some_and(|c| c.view().is_empty()) && !vm.filter().is_empty() {
+        t.filter_none = format!("No changes match “{}”.", vm.filter());
     }
 }
 

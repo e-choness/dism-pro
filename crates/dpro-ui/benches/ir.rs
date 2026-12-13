@@ -61,7 +61,8 @@
 //! - `preview` (TD-0009 A6.7 U30, U32; slice 3.3c), in a group of its own: the Preview drawer of
 //!   `fixtures/preview.rs` over a fake engine. "Review changes" over 100k changes, the model ready
 //!   (`preview_event.open_100k`); a hold's frame (`.hold_tick`); a key in the typed field at 100k
-//!   changes (`.typed_key`); Apply at `Click` to the drawer closed (`.started`).
+//!   changes (`.typed_key`); Apply at `Click` to the drawer closed (`.started`). All changes
+//!   opened over 100k changes (`.tab_changes_100k`), and Page Down in it (`.scroll_page_100k`).
 //!
 //! C1: `docker compose run --rm bench-gate`.
 
@@ -1071,6 +1072,26 @@ fn preview_ready() -> (Box<preview_page::Run>, preview_page::Step) {
     )
 }
 
+/// The drawer open over 100k changes on Summary; and the step to All changes.
+fn preview_summary() -> (Box<preview_page::Run>, preview_page::Step) {
+    (
+        Box::new(preview_page::Run::opened(preview_page::plan(100_000))),
+        preview_page::Step::Update(dpro_app::app::Msg::Preview(
+            dpro_app::preview::PreviewMsg::Tab(dpro_app::preview::PreviewTab::Changes),
+        )),
+    )
+}
+
+/// All changes open over 100k changes, its table focused; and Page Down.
+fn preview_changes() -> (Box<preview_page::Run>, preview_page::Step) {
+    let (mut run, tab) = preview_summary();
+    run.step(tab);
+    let table = run.part(dpro_ui::views::preview::CHANGES);
+    run.ui.set_focus(table);
+    run.frame();
+    (run, preview_page::key(KeyCode::PageDown, Mods::default()))
+}
+
 // "Review changes" over 100k changes: the request, the plan, the model installed, the drawer built
 // and laid out (U30's open, U3's first part).
 #[library_benchmark]
@@ -1081,6 +1102,10 @@ fn preview_ready() -> (Box<preview_page::Run>, preview_page::Step) {
 #[bench::typed_key(setup = preview_typing)]
 // Apply at `Click`: the approval, `Started`, the drawer closed and focus back (U32's UI part).
 #[bench::started(setup = preview_ready)]
+// All changes over 100k changes: the table made, its first rows built (U30).
+#[bench::tab_changes_100k(setup = preview_summary)]
+// Page Down in All changes at 100k changes (U30, U1).
+#[bench::scroll_page_100k(setup = preview_changes)]
 fn preview_event(
     (mut run, step): (Box<preview_page::Run>, preview_page::Step),
 ) -> Box<preview_page::Run> {
