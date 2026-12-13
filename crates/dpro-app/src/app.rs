@@ -513,7 +513,13 @@ impl App {
             }
             EngineEvent::History { target, rows } => self.history(target, rows),
             // Jobs start from A6's drawer (3.3); 5d draws what the bridge reports.
-            EngineEvent::Progress { .. } => {}
+            // 3.3c routes the plan half to the drawer.
+            EngineEvent::Progress { .. }
+            | EngineEvent::Planned { .. }
+            | EngineEvent::PlanFailed { .. }
+            | EngineEvent::Checked { .. }
+            | EngineEvent::Started { .. }
+            | EngineEvent::Refused { .. } => {}
             EngineEvent::Stopped => self.stopped = true,
         }
         self.rev.bump();

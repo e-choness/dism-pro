@@ -23,6 +23,15 @@ impl PlanId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RequestId(pub u64);
 
+impl RequestId {
+    /// A request id no request of this process had.
+    #[must_use]
+    pub fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// What the user (or, with A8, an agent) gave to apply a plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Approval {

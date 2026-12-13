@@ -289,29 +289,35 @@ impl<S> ChangeKind<S> {
     /// The Fluent ID of what the change does (`change-*`), for the Action column.
     #[must_use]
     pub fn action_key(&self) -> &'static str {
+        ACTION_KEYS[self.action_index()]
+    }
+
+    /// Where [`Self::action_key`] is in [`ACTION_KEYS`]: a table index for per-action counts.
+    #[must_use]
+    pub const fn action_index(&self) -> usize {
         match self {
-            Self::FileQuarantine { .. } => "change-file_quarantine",
-            Self::FileDelete { .. } => "change-file_delete",
-            Self::PendingQuarantine { .. } => "change-pending_quarantine",
-            Self::RegSet { .. } => "change-reg_set",
-            Self::RegDelete { .. } => "change-reg_delete",
-            Self::ServiceStart { .. } => "change-service_start",
-            Self::ServiceDelete { .. } => "change-service_delete",
-            Self::TaskState { .. } => "change-task_state",
-            Self::TaskDelete { .. } => "change-task_delete",
-            Self::StartupEntry { .. } => "change-startup_entry",
-            Self::FirewallRuleDelete { .. } => "change-firewall_rule_delete",
-            Self::FeatureState { enable: true, .. } => "change-feature_enable",
-            Self::FeatureState { enable: false, .. } => "change-feature_disable",
-            Self::AppxRemove { .. } => "change-appx_remove",
-            Self::PackageAdd { .. } => "change-package_add",
-            Self::PackageRemove { .. } => "change-package_remove",
-            Self::DriverAdd { .. } => "change-driver_add",
-            Self::DriverRemove { .. } => "change-driver_remove",
-            Self::MsiRegistrationDelete { .. } => "change-msi_registration_delete",
-            Self::Native { .. } => "change-native",
-            Self::ExternalProgram { .. } => "change-external_program",
-            Self::FileRestore { .. } => "change-file_restore",
+            Self::FileQuarantine { .. } => 0,
+            Self::FileDelete { .. } => 1,
+            Self::PendingQuarantine { .. } => 2,
+            Self::RegSet { .. } => 3,
+            Self::RegDelete { .. } => 4,
+            Self::ServiceStart { .. } => 5,
+            Self::ServiceDelete { .. } => 6,
+            Self::TaskState { .. } => 7,
+            Self::TaskDelete { .. } => 8,
+            Self::StartupEntry { .. } => 9,
+            Self::FirewallRuleDelete { .. } => 10,
+            Self::FeatureState { enable: true, .. } => 11,
+            Self::FeatureState { enable: false, .. } => 12,
+            Self::AppxRemove { .. } => 13,
+            Self::PackageAdd { .. } => 14,
+            Self::PackageRemove { .. } => 15,
+            Self::DriverAdd { .. } => 16,
+            Self::DriverRemove { .. } => 17,
+            Self::MsiRegistrationDelete { .. } => 18,
+            Self::Native { .. } => 19,
+            Self::ExternalProgram { .. } => 20,
+            Self::FileRestore { .. } => 21,
         }
     }
 
@@ -573,6 +579,35 @@ impl PlanSummary {
         }
     }
 }
+
+/// Every [`ChangeKind::action_key`], in [`ChangeKind::action_index`] order.
+pub const ACTION_KEYS: [&str; ACTIONS] = [
+    "change-file_quarantine",
+    "change-file_delete",
+    "change-pending_quarantine",
+    "change-reg_set",
+    "change-reg_delete",
+    "change-service_start",
+    "change-service_delete",
+    "change-task_state",
+    "change-task_delete",
+    "change-startup_entry",
+    "change-firewall_rule_delete",
+    "change-feature_enable",
+    "change-feature_disable",
+    "change-appx_remove",
+    "change-package_add",
+    "change-package_remove",
+    "change-driver_add",
+    "change-driver_remove",
+    "change-msi_registration_delete",
+    "change-native",
+    "change-external_program",
+    "change-file_restore",
+];
+
+/// How many distinct actions there are ([`ACTION_KEYS`]).
+pub const ACTIONS: usize = 22;
 
 /// An inert, previewable list of changes against one target.
 #[derive(Debug, Clone)]

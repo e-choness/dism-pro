@@ -21,6 +21,10 @@
 //! `shell::engine_drain` (TD-0009 A5.7 U27, roadmap 3.2 slice 5a): one wake's drain of the bridge's
 //! outbox into the app, ten state events and 10,000 coalesced progress reports.
 //!
+//! `preview_100k` and `preview_5k` (TD-0009 A6.7 U29, U30, roadmap 3.3 slice 3.3b): the Preview
+//! drawer's grouping pass over 100k changes in 7 named groups, 100k ungrouped changes of 6 kinds and
+//! 5,000 grouped ones, and installing the 100k model in a drawer that waits for it.
+//!
 //! C1: `docker compose run --rm bench-gate` fails when a count is more than 5 % over
 //! `benches/baseline.json`; `bench-gate -- --update` rewrites that file from the run.
 
@@ -30,16 +34,19 @@
 mod apps;
 #[path = "fixtures/palette.rs"]
 mod commands;
+#[path = "fixtures/plans.rs"]
+mod plans;
 
-use std::hint::black_box;
+use std::{hint::black_box, sync::Arc};
 
 use apps::{Apps, NAME, ROWS, SEARCHED, SIZE};
 use dpro_app::{
     announce::{Announcement, Announcer},
     app::{App, Effect, Msg},
-    engine::{EngineEvent, Facts, Outbox, TargetKey, TargetRow},
+    engine::{EngineEvent, Facts, Outbox, SharedPlan, TargetKey, TargetRow},
     palette::{PaletteEntry, Score, rank},
     prefs::UiState,
+    preview::{Open, PreviewEffect, PreviewModel, PreviewMsg, PreviewOrigin, PreviewVm},
     table::{
         Cell, ColumnId, FilterIndex, Order, Pick, Query, RowKey, RowMap, RowSource, SortKeys,
         TableModel,
@@ -47,8 +54,10 @@ use dpro_app::{
 };
 use dpro_core::{
     id::{JobId, TargetId},
-    plan::OsBuild,
+    plan::{OsBuild, Plan},
     progress::Progress,
+    request::OpRequest,
+    review::PlanId,
     target::Target,
     units::UnixMillis,
 };
@@ -418,6 +427,80 @@ library_benchmark_group!(name = shell, benchmarks = engine_drain);
 
 // ---- end shell ---------------------------------------------------------------------------------
 
+// ---- preview (TD-0009 A6.7 U29, U30; slice 3.3b) ---------------------------------------------
+
+fn grouped_100k() -> Plan {
+    plans::grouped(100_000)
+}
+
+fn ungrouped_100k() -> Plan {
+    plans::ungrouped(100_000)
+}
+
+fn grouped_5k() -> Plan {
+    plans::grouped(5_000)
+}
+
+// U29: the grouping pass. The plan is returned so it's dropped after the count.
+#[library_benchmark]
+#[bench::grouped(setup = grouped_100k)]
+#[bench::ungrouped(setup = ungrouped_100k)]
+fn build(plan: Plan) -> (Plan, PreviewModel) {
+    let model = PreviewModel::build(black_box(&plan), plans::MADE_AT);
+    (plan, model)
+}
+
+#[library_benchmark]
+#[bench::grouped(setup = grouped_5k)]
+fn build_5k(plan: Plan) -> (Plan, PreviewModel) {
+    let model = PreviewModel::build(black_box(&plan), plans::MADE_AT);
+    (plan, model)
+}
+
+/// A drawer waiting for the off-thread pass at 100k changes, and the pass's message.
+type Waiting = (PreviewVm, PreviewMsg, Vec<PreviewEffect>);
+
+fn waiting() -> Waiting {
+    let plan = Arc::new(plans::grouped(100_000));
+    let mut fx = Vec::with_capacity(8);
+    let open = Open {
+        origin: PreviewOrigin::Page,
+        target: TargetKey(0),
+        spec: Target::Online {
+            windows_dir: r"C:\Windows".into(),
+        },
+        op: OpRequest::Purge,
+        hidden: 0,
+    };
+    let mut vm = PreviewVm::open(open, &mut fx);
+    let req = vm.req();
+    vm.update(
+        PreviewMsg::Engine(EngineEvent::Planned {
+            req,
+            id: PlanId::next(),
+            plan: SharedPlan(Arc::clone(&plan)),
+            made_at: plans::MADE_AT,
+        }),
+        &mut fx,
+    );
+    fx.clear();
+    let model = Box::new(PreviewModel::build(&plan, plans::MADE_AT));
+    (vm, PreviewMsg::Built { req, model }, fx)
+}
+
+// U30's app half: installing the model on the UI thread (O(groups)).
+#[library_benchmark]
+#[bench::model(setup = waiting)]
+fn install((mut vm, msg, mut fx): Waiting) -> (PreviewVm, Vec<PreviewEffect>) {
+    vm.update(black_box(msg), &mut fx);
+    (vm, fx)
+}
+
+library_benchmark_group!(name = preview_100k, benchmarks = [build, install]);
+library_benchmark_group!(name = preview_5k, benchmarks = build_5k);
+
+// ---- end preview -------------------------------------------------------------------------------
+
 library_benchmark_group!(name = palette_1000, benchmarks = keystroke);
 library_benchmark_group!(
     name = table_100k,
@@ -435,5 +518,5 @@ library_benchmark_group!(
 main!(
     // Instruction counts only: the cache simulation would slow every run for metrics nothing gates.
     config = LibraryBenchmarkConfig::default().tool(Callgrind::with_args(["--cache-sim=no"]));
-    library_benchmark_groups = palette_1000, table_100k, announce, shell
+    library_benchmark_groups = palette_1000, table_100k, announce, shell, preview_100k, preview_5k
 );

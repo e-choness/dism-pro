@@ -20,6 +20,8 @@ criterion.workspace = true
 gungraun.workspace = true
 # The announcer's rate rules over generated runs (TD-0009 A4.9, slice 7b).
 proptest.workspace = true
+# U31: the preview's memory, counted exactly (TD-0009 A6.7, slice 3.3b).
+stats_alloc.workspace = true
 
 # TD-0009 §7 U10 and U11: written before the implementation (measure-first).
 [[bench]]
@@ -33,6 +35,11 @@ harness = false
 # TD-0009 A5.7 U27: one engine wake's drain, written with the bridge (roadmap 3.2 slice 5a).
 [[bench]]
 name = "shell"
+harness = false
+
+# TD-0009 A6.7 U29, U30 (slice 3.3b): written before the code (measure-first).
+[[bench]]
+name = "preview"
 harness = false
 
 # The same scenarios as instruction counts, for `docker compose run --rm bench-gate` (doc 04 §3).

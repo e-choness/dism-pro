@@ -443,6 +443,7 @@ dependencies = [
  "postcard",
  "proptest",
  "serde",
+ "stats_alloc",
  "thiserror",
 ]
 

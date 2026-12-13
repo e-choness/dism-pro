@@ -11,12 +11,14 @@
 
 use std::{
     collections::VecDeque,
-    sync::{Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
 };
 
 use dpro_core::{
     id::{JobId, TargetId},
-    plan::OsBuild,
+    plan::{OsBuild, Plan},
+    request::OpRequest,
+    review::{Approval, Drift, PlanId, RequestId},
     target::Target,
     units::UnixMillis,
 };
@@ -57,6 +59,27 @@ pub enum EngineCommand {
     Activate(TargetKey),
     /// The window closed: join the actors and end the thread.
     Shutdown,
+    /// Plan `op` on `target` (A6.5). `Planned` or `PlanFailed` answers with the same `req`.
+    Plan {
+        req: RequestId,
+        target: TargetKey,
+        op: OpRequest,
+    },
+    /// The drawer closed while planning: trip the request's token; its answer is dropped.
+    CancelPlan(RequestId),
+    /// Is the plan still current? `Checked` answers.
+    Check { target: TargetKey, plan: PlanId },
+    /// Apply the reviewed plan. `Started` or `Refused` answers.
+    Apply {
+        target: TargetKey,
+        plan: PlanId,
+        approval: Approval,
+    },
+    /// Cancel during the apply hand-off: refused as `Cancelled` before the journal, or the job
+    /// stops at its next change after it.
+    CancelApply(PlanId),
+    /// The drawer closed: the engine forgets the plan.
+    Discard { target: TargetKey, plan: PlanId },
 }
 
 /// The most jobs Activity's history lists, newest first (A5.5).
@@ -110,8 +133,87 @@ pub enum EngineEvent {
     },
     /// A job's progress, latest only (the outbox's slots, never queued).
     Progress { job: JobId, done: u32, total: u32 },
+    /// The plan for `req`, kept by the engine as `id`. `made_at` fixes the days the drawer shows.
+    Planned {
+        req: RequestId,
+        id: PlanId,
+        plan: SharedPlan,
+        made_at: UnixMillis,
+    },
+    /// No plan for `req`.
+    PlanFailed { req: RequestId, error: PlanError },
+    /// The early check's answer: `None` while the target is as it was.
+    Checked { plan: PlanId, drift: Option<Drift> },
+    /// The plan's job started: its `Begin` is durable. A5's job events follow.
+    Started { plan: PlanId, job: JobId },
+    /// The apply didn't start; nothing was changed.
+    Refused { plan: PlanId, why: ApplyRefusal },
     /// The bridge caught a panic: commands are refused from now on.
     Stopped,
+}
+
+/// A plan the engine and the UI share read-only. Equal when it's the same plan.
+#[derive(Clone, Debug)]
+pub struct SharedPlan(pub Arc<Plan>);
+
+impl PartialEq for SharedPlan {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SharedPlan {}
+
+/// Why no plan was made, as the drawer shows it (the bridge maps the engine's errors).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlanError {
+    /// A name the target doesn't have (`what` is `feature`, `package`, ...).
+    Unknown { what: &'static str, name: Box<str> },
+    /// The planner refused, in the engine's words: unsigned, inbox, boot-critical, ...
+    Refused(Box<str>),
+    /// The job to undo can't be undone (the CLI's `journal-*` messages).
+    Undo(UndoReason),
+    /// Driver changes go to offline images only (TD-0002 §5.6).
+    OfflineOnly,
+    /// An OS or DISM error code.
+    Os(i32),
+    /// The target can't be read.
+    TargetGone,
+    /// A job is running on the target.
+    Busy,
+}
+
+/// Why a journaled job can't be undone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UndoReason {
+    OtherTarget,
+    OtherBuild {
+        then: u32,
+        now: u32,
+    },
+    AlreadyUndone {
+        by: JobId,
+    },
+    NothingToUndo,
+    /// Its journal can't be read.
+    Unreadable,
+}
+
+/// Why an apply didn't start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApplyRefusal {
+    Stale(Drift),
+    /// Cancel came before the journal was created.
+    Cancelled,
+    /// The approval didn't meet the plan's level (a bug in the drawer if it ever shows).
+    Approval,
+    /// The journal couldn't be created.
+    Journal,
+    TargetGone,
+    /// The engine no longer holds the plan.
+    UnknownPlan,
+    /// A job is running on the target.
+    Busy,
 }
 
 /// The most events the outbox queues before the bridge waits for the UI to drain.

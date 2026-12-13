@@ -226,7 +226,14 @@ impl<E: Engine> State<E> {
                 let rows = self.engine.history(&target).map(|e| history_rows(&e));
                 outbox.push(EngineEvent::History { target: key, rows });
             }
-            EngineCommand::Shutdown => {}
+            // 3.3d wires the facade on the target's actor.
+            EngineCommand::Shutdown
+            | EngineCommand::Plan { .. }
+            | EngineCommand::CancelPlan(_)
+            | EngineCommand::Check { .. }
+            | EngineCommand::Apply { .. }
+            | EngineCommand::CancelApply(_)
+            | EngineCommand::Discard { .. } => {}
         }
     }
 
