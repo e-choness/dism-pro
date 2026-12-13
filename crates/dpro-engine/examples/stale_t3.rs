@@ -101,6 +101,11 @@ mod probe {
         let target = DismTarget::open(&api, resolved).map_err(|e| e.to_string())?;
         hives("with the session open", root);
         let mut f = Facade::new(target);
+        say!("resolved: {:?}", f.target().resolved());
+        match dpro_engine::registry::OfflineRegistry::load(&f.target().resolved().windows_dir) {
+            Ok(r) => say!("offline registry: loads, dirty={}", r.is_dirty()),
+            Err(e) => say!("offline registry: {e} ({e:?})"),
+        }
         let enabled = undo::feature_entries(f.target().session())
             .map_err(|e| e.to_string())?
             .into_iter()
@@ -157,9 +162,9 @@ mod probe {
     fn hives(when: &str, root: &Path) {
         let config = root.join("Windows").join("System32").join("config");
         for name in ["SOFTWARE", "SYSTEM"] {
-            match fs::read(config.join(name)) {
-                Ok(b) => say!("hive {name} {when}: read {} bytes", b.len()),
-                Err(e) => say!("hive {name} {when}: {e}"),
+            match dpro_engine::regf::Regf::open(&config.join(name)) {
+                Ok(h) => say!("hive {name} {when}: parsed, dirty={}", h.is_dirty()),
+                Err(e) => say!("hive {name} {when}: {e} ({e:?})"),
             }
         }
         let out = std::process::Command::new("reg")
