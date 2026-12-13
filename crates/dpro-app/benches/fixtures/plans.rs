@@ -217,3 +217,22 @@ pub(crate) fn native_irreversible() -> Plan {
     .expect("push");
     b.finish()
 }
+
+/// `n` registry deletes that can all be undone: a plan that asks only for a click.
+#[must_use]
+pub(crate) fn reversible(n: u32) -> Plan {
+    let mut b = builder("reversible");
+    let mut seq = Seq(0x9E37_79B9_7F4A_7C15);
+    let mut bytes = Vec::with_capacity(128);
+    for i in 0..n {
+        path(&mut seq, i, &mut bytes);
+        let key = b.atom_bytes(&bytes).expect("atom");
+        b.push(Change {
+            kind: ChangeKind::RegDelete { key, value: None },
+            reversibility: Reversibility::Reversible,
+            reboot_required: false,
+        })
+        .expect("push");
+    }
+    b.finish()
+}

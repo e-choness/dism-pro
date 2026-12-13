@@ -4,7 +4,7 @@
     "crates/dpro-app/benches/ir.rs announce::progress_event.crossing": 281,
     "crates/dpro-app/benches/ir.rs announce::progress_event.eight_jobs": 342,
     "crates/dpro-app/benches/ir.rs announce::progress_event.suppressed": 267,
-    "crates/dpro-app/benches/ir.rs shell::engine_drain.progress_10k": 1890,
+    "crates/dpro-app/benches/ir.rs shell::engine_drain.progress_10k": 2046,
     "crates/dpro-app/benches/ir.rs preview_100k::build.grouped": 10457351,
     "crates/dpro-app/benches/ir.rs preview_100k::build.ungrouped": 11067868,
     "crates/dpro-app/benches/ir.rs preview_100k::install.model": 403,
@@ -108,6 +108,10 @@
     "crates/dpro-ui/benches/ir.rs popup::open.dialog": 700303,
     "crates/dpro-ui/benches/ir.rs popup::open.menu": 241222,
     "crates/dpro-ui/benches/ir.rs popup::open.palette": 1283258,
+    "crates/dpro-ui/benches/ir.rs preview::preview_event.hold_tick": 1429,
+    "crates/dpro-ui/benches/ir.rs preview::preview_event.open_100k": 48713,
+    "crates/dpro-ui/benches/ir.rs preview::preview_event.started": 2704,
+    "crates/dpro-ui/benches/ir.rs preview::preview_event.typed_key": 1437,
     "crates/dpro-ui/benches/ir.rs table::fling.frames": 249750445
   }
 }

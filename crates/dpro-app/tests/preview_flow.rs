@@ -63,6 +63,12 @@ fn opened() -> PreviewVm {
     vm
 }
 
+fn ev(vm: &mut PreviewVm, event: E) -> Vec<Fx> {
+    let mut fx = Vec::new();
+    vm.engine(event, &mut fx);
+    fx
+}
+
 fn send(vm: &mut PreviewVm, msg: M) -> Vec<Fx> {
     let mut fx = Vec::new();
     vm.update(msg, &mut fx);
@@ -72,14 +78,14 @@ fn send(vm: &mut PreviewVm, msg: M) -> Vec<Fx> {
 /// Delivers `plan` for the drawer's request; returns its id.
 fn planned(vm: &mut PreviewVm, plan: Plan) -> (PlanId, Vec<Fx>) {
     let id = PlanId::next();
-    let fx = send(
+    let fx = ev(
         vm,
-        M::Engine(E::Planned {
+        E::Planned {
             req: vm.req(),
             id,
             plan: SharedPlan(Arc::new(plan)),
             made_at: plans::MADE_AT,
-        }),
+        },
     );
     (id, fx)
 }
@@ -301,22 +307,22 @@ fn edits_stay_within_the_field_and_on_character_boundaries() {
 fn started_closes_and_announces_refusals_keep_the_drawer() {
     let (mut vm, id) = ready(plan_needing(Confirmation::Click));
     send(&mut vm, M::Apply);
-    let other = send(
+    let other = ev(
         &mut vm,
-        M::Engine(E::Started {
+        E::Started {
             plan: PlanId::next(),
             job: JobId::from_parts(UnixMillis(1), 1),
-        }),
+        },
     );
     assert_eq!(other, [], "another plan's answer");
     let job = JobId::from_parts(UnixMillis(1), 2);
-    let fx = send(&mut vm, M::Engine(E::Started { plan: id, job }));
+    let fx = ev(&mut vm, E::Started { plan: id, job });
     assert_eq!(fx, [Fx::Announce("preview-started"), Fx::Close]);
 
     let refused = |why| {
         let (mut vm, id) = ready(plan_needing(Confirmation::Click));
         send(&mut vm, M::Apply);
-        let fx = send(&mut vm, M::Engine(E::Refused { plan: id, why }));
+        let fx = ev(&mut vm, E::Refused { plan: id, why });
         (vm, fx)
     };
     let (vm, fx) = refused(ApplyRefusal::Cancelled);
@@ -349,11 +355,11 @@ fn activation_and_a_finished_job_check_the_plan_early() {
     assert_eq!(send(&mut vm, M::AppActivated), check);
     assert_eq!(vm.state(), &S::Checking);
     assert!(vm.apply_enabled(), "a hold may complete while checking");
-    let answer = |drift| M::Engine(E::Checked { plan: id, drift });
-    assert_eq!(send(&mut vm, answer(None)), []);
+    let answer = |drift| E::Checked { plan: id, drift };
+    assert_eq!(ev(&mut vm, answer(None)), []);
     assert_eq!(vm.state(), &S::Ready);
     assert_eq!(send(&mut vm, M::TargetJobEnded(T)), check);
-    assert_eq!(send(&mut vm, answer(Some(Drift::OtherJob))), []);
+    assert_eq!(ev(&mut vm, answer(Some(Drift::OtherJob))), []);
     assert_eq!(vm.state(), &S::Stale(Drift::OtherJob));
     assert_eq!(
         send(&mut vm, M::AppActivated),
@@ -456,7 +462,7 @@ fn an_open_while_applying_waits_for_the_answer() {
     assert_eq!(send(&mut vm, M::Open(Box::new(open_msg(next.clone())))), []);
     assert_eq!(vm.state(), &S::Applying);
     let job = JobId::from_parts(UnixMillis(1), 3);
-    let fx = send(&mut vm, M::Engine(E::Started { plan: id, job }));
+    let fx = ev(&mut vm, E::Started { plan: id, job });
     assert_eq!(
         fx,
         [
@@ -494,27 +500,25 @@ fn an_open_while_applying_waits_for_the_answer() {
 fn answers_to_older_requests_are_dropped() {
     let mut vm = opened();
     let old = RequestId::next();
-    let fx = send(
+    let fx = ev(
         &mut vm,
-        M::Engine(E::Planned {
+        E::Planned {
             req: old,
             id: PlanId::next(),
             plan: SharedPlan(Arc::new(plans::ungrouped(1))),
             made_at: plans::MADE_AT,
-        }),
+        },
     );
     assert_eq!(fx, [], "a plan nobody waits for is the engine's to drop");
     assert_eq!(vm.state(), &S::Planning);
-    let failed = |req| {
-        M::Engine(E::PlanFailed {
-            req,
-            error: PlanError::TargetGone,
-        })
+    let failed = |req| E::PlanFailed {
+        req,
+        error: PlanError::TargetGone,
     };
-    assert_eq!(send(&mut vm, failed(old)), []);
+    assert_eq!(ev(&mut vm, failed(old)), []);
     assert_eq!(vm.state(), &S::Planning);
     let req = vm.req();
-    assert_eq!(send(&mut vm, failed(req)), []);
+    assert_eq!(ev(&mut vm, failed(req)), []);
     assert_eq!(
         vm.state(),
         &S::Failed(PreviewError::Plan(PlanError::TargetGone))
@@ -526,12 +530,12 @@ fn review_again_plans_the_same_request_anew() {
     let (mut vm, id) = ready(plan_needing(Confirmation::Click));
     send(&mut vm, M::Tab(PreviewTab::Changes));
     send(&mut vm, M::AppActivated);
-    send(
+    ev(
         &mut vm,
-        M::Engine(E::Checked {
+        E::Checked {
             plan: id,
             drift: Some(Drift::Servicing),
-        }),
+        },
     );
     let before = vm.req();
     let fx = send(&mut vm, M::ReviewAgain);

@@ -124,6 +124,8 @@ impl Shell {
                         lister.start(request);
                     }
                 }
+                // 3.3d runs the drawer's pass, announcements, focus and copies.
+                Effect::Preview(_) => {}
             }
         }
     }

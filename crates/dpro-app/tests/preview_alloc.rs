@@ -64,13 +64,13 @@ fn the_preview_is_sized_by_its_groups() {
     };
     let mut vm = PreviewVm::open(open, &mut fx);
     let req = vm.req();
-    vm.update(
-        PreviewMsg::Engine(EngineEvent::Planned {
+    vm.engine(
+        EngineEvent::Planned {
             req,
             id: PlanId::next(),
             plan: SharedPlan(Arc::clone(&plan)),
             made_at: plans::MADE_AT,
-        }),
+        },
         &mut fx,
     );
     let msg = PreviewMsg::Built {

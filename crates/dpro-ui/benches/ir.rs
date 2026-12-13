@@ -58,6 +58,10 @@
 //!   `fixtures/picker.rs`, warmed by its session, the picker open on a folder of 10,000
 //!   subfolders; the wake that brings the first batch, taken into the model and its first screen
 //!   of rows built, laid out and painted (`picker_listing.first_screen`).
+//! - `preview` (TD-0009 A6.7 U30, U32; slice 3.3c), in a group of its own: the Preview drawer of
+//!   `fixtures/preview.rs` over a fake engine. "Review changes" over 100k changes, the model ready
+//!   (`preview_event.open_100k`); a hold's frame (`.hold_tick`); a key in the typed field at 100k
+//!   changes (`.typed_key`); Apply at `Click` to the drawer closed (`.started`).
 //!
 //! C1: `docker compose run --rm bench-gate`.
 
@@ -67,6 +71,8 @@
 mod drawer_page;
 #[path = "fixtures/picker.rs"]
 mod picker_page;
+#[path = "fixtures/preview.rs"]
+mod preview_page;
 
 #[path = "fixtures/composites.rs"]
 mod composites;
@@ -1001,9 +1007,94 @@ library_benchmark_group!(name = composite_picker, benchmarks = [picker_listing])
 
 // ---- end composite_picker ----------------------------------------------------------------------
 
+// ---- preview (TD-0009 A6.7 U30, U32; slice 3.3c) -----------------------------------------------
+
+// Slice 3.3c: the Preview drawer over the engine's plan (TD-0009 A6.4). `fixtures/preview.rs`'s
+// page with a fake engine that answers at once; the off-thread pass's model is made in setup, so
+// these count the UI thread's part only.
+
+/// The page with the drawer closed over a 100k-change plan whose model is ready; and the step that
+/// opens the drawer.
+fn preview_closed() -> (Box<preview_page::Run>, preview_page::Step) {
+    let model = preview_page::Model::prebuilt(preview_page::plan(100_000));
+    (
+        Box::new(preview_page::Run::with(model)),
+        preview_page::Step::Update(dpro_app::app::Msg::Preview(
+            dpro_app::preview::PreviewMsg::ReviewAgain,
+        )),
+    )
+}
+
+/// The drawer open over `level`'s plan, settled, with focus on `key` under it if it's there.
+fn preview_focused(level: dpro_core::plan::Confirmation, key: Key) -> Box<preview_page::Run> {
+    let mut run = Box::new(preview_page::Run::opened(preview_page::plan_at(level)));
+    let at = run.part(key);
+    run.ui.set_focus(at);
+    run.frame();
+    run
+}
+
+/// Hold to apply held by Enter for 10 frames; and the 11th.
+fn preview_holding() -> (Box<preview_page::Run>, preview_page::Step) {
+    let mut run = preview_focused(
+        dpro_core::plan::Confirmation::Hold,
+        dpro_ui::composite::DRAWER_PRIMARY,
+    );
+    run.step(preview_page::key(KeyCode::Enter, Mods::default()));
+    for _ in 0..10 {
+        run.step(preview_page::Step::Tick(preview_page::FRAME_MS));
+    }
+    (run, preview_page::Step::Tick(preview_page::FRAME_MS))
+}
+
+/// The typed field focused at 100k changes, "100,00" typed; and the last digit.
+fn preview_typing() -> (Box<preview_page::Run>, preview_page::Step) {
+    let mut run = preview_focused(
+        dpro_core::plan::Confirmation::TypedCount,
+        dpro_ui::views::preview::TYPED,
+    );
+    for c in "100,00".chars() {
+        run.step(preview_page::Step::Input(Input::Char(c)));
+    }
+    (run, preview_page::Step::Input(Input::Char('0')))
+}
+
+/// The drawer ready at `Click`; and its Apply.
+fn preview_ready() -> (Box<preview_page::Run>, preview_page::Step) {
+    (
+        Box::new(preview_page::Run::opened(preview_page::plan_at(
+            dpro_core::plan::Confirmation::Click,
+        ))),
+        preview_page::Step::Update(dpro_app::app::Msg::Preview(
+            dpro_app::preview::PreviewMsg::Apply,
+        )),
+    )
+}
+
+// "Review changes" over 100k changes: the request, the plan, the model installed, the drawer built
+// and laid out (U30's open, U3's first part).
+#[library_benchmark]
+#[bench::open_100k(setup = preview_closed)]
+// A hold's frame: the bar fills (U30's hold tick).
+#[bench::hold_tick(setup = preview_holding)]
+// A key in the typed field at 100k changes: the field, the match, Apply enabled (U30).
+#[bench::typed_key(setup = preview_typing)]
+// Apply at `Click`: the approval, `Started`, the drawer closed and focus back (U32's UI part).
+#[bench::started(setup = preview_ready)]
+fn preview_event(
+    (mut run, step): (Box<preview_page::Run>, preview_page::Step),
+) -> Box<preview_page::Run> {
+    run.step(black_box(step));
+    run
+}
+
+library_benchmark_group!(name = preview, benchmarks = [preview_event]);
+
+// ---- end preview -------------------------------------------------------------------------------
+
 main!(
     // Instruction counts only: the cache simulation would slow every run for metrics nothing gates.
     config = LibraryBenchmarkConfig::default().tool(Callgrind::with_args(["--cache-sim=no"]));
     library_benchmark_groups = interact, paint, popup, table, a11y, composite, grouped,
-        composite_drawer, notice, composite_picker
+        composite_drawer, notice, composite_picker, preview
 );

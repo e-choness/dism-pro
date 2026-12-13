@@ -91,8 +91,6 @@ pub struct Open {
 pub enum PreviewMsg {
     /// Review another request: replaces this one, or waits while applying.
     Open(Box<Open>),
-    /// The plan half of the engine's events.
-    Engine(EngineEvent),
     /// The off-thread pass's model.
     Built {
         req: RequestId,
@@ -209,7 +207,6 @@ impl PreviewVm {
                 self.queued = Some(open);
             }
             PreviewMsg::Open(open) => self.replace(*open, fx),
-            PreviewMsg::Engine(event) => self.engine(event, fx),
             PreviewMsg::Built { req, model } => {
                 if req == self.req && self.state == PreviewState::Building {
                     self.model = Some(*model);
@@ -311,7 +308,9 @@ impl PreviewVm {
         self.ask(fx);
     }
 
-    fn engine(&mut self, event: EngineEvent, fx: &mut Vec<PreviewEffect>) {
+    /// The plan half of the engine's events, which the app hands over as they come: they stay
+    /// out of [`PreviewMsg`], so the app's `Msg` keeps the size of the event it carries.
+    pub fn engine(&mut self, event: EngineEvent, fx: &mut Vec<PreviewEffect>) {
         let ours = |plan: PlanId, vm: &Self| vm.plan.as_ref().is_some_and(|p| p.id == plan);
         match event {
             EngineEvent::Planned {

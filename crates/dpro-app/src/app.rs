@@ -15,6 +15,7 @@ use crate::{
     palette::PaletteVm,
     picker::ListRequest,
     prefs::{Glass, ThemePref, UiState},
+    preview::{PreviewEffect, PreviewMsg, PreviewVm},
     sheet::{PickerMsg, PickerSheet, SheetStep},
     targets::{PillState, TargetsVm},
 };
@@ -93,6 +94,8 @@ pub enum Msg {
     ToastView,
     /// The toast's Dismiss, Esc in it, or its hide.
     ToastDismiss,
+    /// The Preview drawer (TD-0009 A6): opening it, and what it hears.
+    Preview(PreviewMsg),
 }
 
 /// The palette's messages.
@@ -164,6 +167,9 @@ pub enum Effect {
     PickFolder,
     /// List a folder for the in-app picker (`PickerMsg::Listed` brings its entries).
     List(ListRequest),
+    /// What the Preview drawer asks of the binary: its off-thread pass, an announcement, the typed
+    /// field focused, a copy. Its engine commands come as [`Effect::Engine`].
+    Preview(PreviewEffect),
 }
 
 /// Activity's history: a target's journal, as the bridge last read it.
@@ -220,6 +226,9 @@ pub struct App {
     pub history: History,
     /// The interrupted job the toast tells of, until it's dismissed (`shell-interrupted-toast`).
     pub toast: Option<JobId>,
+    /// The Preview drawer, while it's open (TD-0009 A6). Boxed: it's rarely open, and the app
+    /// stays small to move.
+    pub preview: Option<Box<PreviewVm>>,
     /// The toast told of an interrupted job this session: it says so once.
     toasted: bool,
     pub rev: Rev,
@@ -243,6 +252,7 @@ impl App {
             sheet: PickerSheet::default(),
             history: History::default(),
             toast: None,
+            preview: None,
             toasted: false,
             rev: Rev::default(),
         }
@@ -304,7 +314,8 @@ impl App {
             Msg::Prefs(msg) => self.prefs(msg, fx),
             Msg::Command(id) => self.run(id, fx),
             Msg::Palette(msg) => self.palette(msg, fx),
-            Msg::Ignored => {}
+            // 3.3c routes the drawer's messages.
+            Msg::Ignored | Msg::Preview(_) => {}
             Msg::ToastView => {
                 self.toast = None;
                 self.update(Msg::Navigate(Route::Activity), fx);
@@ -498,6 +509,7 @@ impl App {
         }
     }
 
+    #[inline]
     fn engine(&mut self, event: EngineEvent, fx: &mut Vec<Effect>) {
         match event {
             EngineEvent::Targets { rows, requested } => {

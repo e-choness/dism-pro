@@ -474,13 +474,13 @@ fn waiting() -> Waiting {
     };
     let mut vm = PreviewVm::open(open, &mut fx);
     let req = vm.req();
-    vm.update(
-        PreviewMsg::Engine(EngineEvent::Planned {
+    vm.engine(
+        EngineEvent::Planned {
             req,
             id: PlanId::next(),
             plan: SharedPlan(Arc::clone(&plan)),
             made_at: plans::MADE_AT,
-        }),
+        },
         &mut fx,
     );
     fx.clear();
