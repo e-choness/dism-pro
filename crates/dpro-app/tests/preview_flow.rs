@@ -311,7 +311,7 @@ fn started_closes_and_announces_refusals_keep_the_drawer() {
     assert_eq!(other, [], "another plan's answer");
     let job = JobId::from_parts(UnixMillis(1), 2);
     let fx = send(&mut vm, M::Engine(E::Started { plan: id, job }));
-    assert_eq!(fx, [Fx::Announce("preview-applying"), Fx::Close]);
+    assert_eq!(fx, [Fx::Announce("preview-started"), Fx::Close]);
 
     let refused = |why| {
         let (mut vm, id) = ready(plan_needing(Confirmation::Click));
@@ -460,7 +460,7 @@ fn an_open_while_applying_waits_for_the_answer() {
     assert_eq!(
         fx,
         [
-            Fx::Announce("preview-applying"),
+            Fx::Announce("preview-started"),
             Fx::Engine(C::Plan {
                 req: vm.req(),
                 target: T,

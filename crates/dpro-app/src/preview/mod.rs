@@ -357,7 +357,7 @@ impl PreviewVm {
             {
                 // The engine dropped the plan; A5's job entry takes over.
                 self.plan = None;
-                fx.push(PreviewEffect::Announce("preview-applying"));
+                fx.push(PreviewEffect::Announce("preview-started"));
                 match self.queued.take() {
                     Some(open) => self.replace(*open, fx),
                     None => fx.push(PreviewEffect::Close),
