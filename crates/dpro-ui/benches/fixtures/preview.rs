@@ -340,10 +340,10 @@ pub(crate) fn text(vm: &PreviewVm, t: &mut PreviewText) {
         ..PreviewText::default()
     };
     t.status = match vm.state() {
-        PreviewState::Planning => "Working out what would changeâ¦".into(),
-        PreviewState::Building => "Counting changesâ¦".into(),
-        PreviewState::Checking => "Checking that nothing changed since you reviewedâ¦".into(),
-        PreviewState::Applying => "Checking for changes, then startingâ¦".into(),
+        PreviewState::Planning => "Working out what would change…".into(),
+        PreviewState::Building => "Counting changes…".into(),
+        PreviewState::Checking => "Checking that nothing changed since you reviewed…".into(),
+        PreviewState::Applying => "Checking for changes, then starting…".into(),
         PreviewState::Empty => "Nothing to do: it's already the way you asked.".into(),
         _ => String::new(),
     };
@@ -355,7 +355,7 @@ pub(crate) fn text(vm: &PreviewVm, t: &mut PreviewText) {
     t.tabs[1] = format!("All changes ({n})");
     if totals.unique_bytes.0 > 0 {
         t.figure = size(totals.unique_bytes);
-        t.caption = format!("to free Â· {n} items");
+        t.caption = format!("to free · {n} items");
     } else {
         t.figure = format!("{n} changes");
     }
@@ -398,7 +398,7 @@ pub(crate) fn text(vm: &PreviewVm, t: &mut PreviewText) {
             name,
             detail: g.action.map_or_else(
                 || format!("{} changes", g.changes),
-                |a| format!("{a} Â· {} items", g.changes),
+                |a| format!("{a} · {} items", g.changes),
             ),
             size: if g.unique_bytes.0 > 0 {
                 size(g.unique_bytes)
@@ -412,7 +412,7 @@ pub(crate) fn text(vm: &PreviewVm, t: &mut PreviewText) {
                     p => format!("{p} permanent"),
                 };
                 if g.restart > 0 {
-                    undo.push_str(" Â· Restart");
+                    undo.push_str(" · Restart");
                 }
                 undo
             },
