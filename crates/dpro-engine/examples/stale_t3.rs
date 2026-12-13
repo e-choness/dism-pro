@@ -96,8 +96,10 @@ mod probe {
         let resolved =
             Resolved::new(&TargetSpec::Root(root.to_path_buf())).map_err(|e| e.to_string())?;
         let volume = resolved.volume_root.clone();
+        hives("before the session", root);
         let api = DismApi::initialize(LogLevel::Errors, None, None).map_err(|e| e.to_string())?;
         let target = DismTarget::open(&api, resolved).map_err(|e| e.to_string())?;
+        hives("with the session open", root);
         let mut f = Facade::new(target);
         let enabled = undo::feature_entries(f.target().session())
             .map_err(|e| e.to_string())?
@@ -149,6 +151,27 @@ mod probe {
         }
         say!("ok: the image is as it was");
         Ok(())
+    }
+
+    /// Diagnostic: whether the image's hives read, and which hives Windows has loaded from it.
+    fn hives(when: &str, root: &Path) {
+        let config = root.join("Windows").join("System32").join("config");
+        for name in ["SOFTWARE", "SYSTEM"] {
+            match fs::read(config.join(name)) {
+                Ok(b) => say!("hive {name} {when}: read {} bytes", b.len()),
+                Err(e) => say!("hive {name} {when}: {e}"),
+            }
+        }
+        let out = std::process::Command::new("reg")
+            .args(["query", r"HKLM\SYSTEM\CurrentControlSet\Control\hivelist"])
+            .output();
+        if let Ok(out) = out {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                if line.contains("t3-image") || line.to_ascii_uppercase().contains("TEMP") {
+                    say!("hivelist {when}: {}", line.trim());
+                }
+            }
+        }
     }
 
     fn approval(plan: &Plan) -> Approval {
