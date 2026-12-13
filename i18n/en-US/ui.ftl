@@ -85,6 +85,10 @@ ui-batch-region = Selection actions
 ui-drawer-close = Close
 ui-drawer-cancel = Cancel
 ui-code-copy = Copy command
+# How a screen reader names the drawer among the landmarks.
+a11y-landmark-region = region
+# $job (String) - the running job's title. An action that would conflict says why it's disabled.
+ui-busy-target = Wait for “{ $job }” to finish on this target.
 
 ## The path picker (A3.5 (12)), slice 6e: the system's file dialog, or the in-app picker in a
 ## sheet where Windows has none. The sheet's Close and Cancel are the drawer's.

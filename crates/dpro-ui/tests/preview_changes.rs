@@ -92,3 +92,19 @@ fn the_filter_narrows_the_rows_and_says_when_none_match() {
     assert!(!run.model.text.filter_none.is_empty(), "No changes match");
     run.step(key(KeyCode::Escape, Mods::default()));
 }
+
+#[test]
+fn a_model_s_focus_request_lands_on_the_first_node_with_its_key() {
+    use dpro_ui::views::preview::{TABS, TYPE_INSTEAD, TYPED};
+    let mut run = Run::opened(plan(50));
+    assert!(
+        !run.ui.focus_key(TABS),
+        "a tab list's container takes no focus"
+    );
+    let instead = run.part(TYPE_INSTEAD).expect("Confirm by typing instead");
+    assert!(run.ui.focus_key(TYPE_INSTEAD));
+    assert_eq!(run.ui.focus(), Some(instead));
+    run.step(Step::Update(Msg::Preview(PreviewMsg::TypeInstead)));
+    assert!(run.ui.focus_key(TYPED));
+    assert_eq!(run.ui.focus(), run.part(TYPED));
+}

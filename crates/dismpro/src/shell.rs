@@ -16,17 +16,22 @@ use dpro_app::{
     palette::{PaletteEntry, PaletteVm},
     picker::{FsLister, ListError, Lister},
     prefs::{Glass, Placement, ThemePref},
+    preview::{PreviewEffect, PreviewOrigin, work::PreviewWorker},
     sheet::{PickerMsg, PickerSheet, SheetError},
     targets::{PillState, TargetsVm},
 };
 use dpro_cli_fmt::{messages::Messages, units::format_utc};
 use dpro_core::target::Target;
 use dpro_ui::{
-    Cx, Key, KeyCode, KeyEvent, Popup, PopupKind, Scheme,
+    Activity, Cx, Key, KeyCode, KeyEvent, Notice, NoticeKind, Popup, PopupKind, Scheme,
     materials::GlassPref,
     platform::{Model, Waker},
-    views::shell::{
-        self as shell_view, ActivityText, PaletteText, Part, PickerText, ShellText, ToastText, view,
+    views::{
+        preview as preview_view,
+        shell::{
+            self as shell_view, ActivityText, PaletteText, Part, PickerText, ShellText, ToastText,
+            view,
+        },
     },
 };
 use dpro_win::gui::{
@@ -37,16 +42,18 @@ use dpro_win::gui::{
 
 use crate::{
     engine::{Bridge, NotSent},
-    state,
+    preview, state,
 };
 
-/// The en-US catalog: `ui.ftl`, `shell.ftl` and `cli.ftl` (ops, job states, badges), until A7's
+/// The en-US catalog: `ui.ftl`, `shell.ftl`, `preview.ftl` and `cli.ftl` (ops, job states, badges), until A7's
 /// pipeline loads Fluent (roadmap 3.4).
 pub(crate) fn catalog() -> Messages {
     Messages::parse(concat!(
         include_str!("../../../i18n/en-US/ui.ftl"),
         "\n",
         include_str!("../../../i18n/en-US/shell.ftl"),
+        "\n",
+        include_str!("../../../i18n/en-US/preview.ftl"),
         "\n",
         // The ops' titles, jobs' states and badges the CLI shares.
         include_str!("../../../i18n/en-US/cli.ftl"),
@@ -77,6 +84,16 @@ pub(crate) struct Shell {
     lister: Option<FsLister>,
     /// The history revision Activity's rows were formatted for.
     activity_rev: Option<Rev>,
+    /// The Preview drawer's work: its Summary's pass, All changes' sorts and filters.
+    worker: PreviewWorker,
+    /// The open plan's title, kept for `preview-started` once the drawer closed.
+    preview_op: String,
+    /// Announcements waiting for the window: the text, and whether it's assertive.
+    said: Vec<(String, bool)>,
+    /// The control to focus once the view is built (the typed confirmation).
+    focus: Option<Key>,
+    /// Text for the clipboard (the command box's Copy).
+    copy: Option<String>,
 }
 
 impl Shell {
@@ -97,36 +114,76 @@ impl Shell {
             last_path: String::new(),
             lister: None,
             activity_rev: None,
+            worker: PreviewWorker::new(Box::new(|| {})),
+            preview_op: String::new(),
+            said: Vec::new(),
+            focus: None,
+            copy: None,
         };
+        let labels = preview::labels(&shell.strings);
+        shell.worker.set_labels(labels);
         shell.app.start(&mut shell.fx);
         shell.effects();
         shell.refresh_text();
         shell
     }
 
+    /// Carries out the app's effects, and those the drawer's inline work gives rise to.
     fn effects(&mut self) {
-        for effect in self.fx.drain(..) {
-            match effect {
-                Effect::Engine(command) => match self.bridge.send(command) {
-                    Ok(()) => self.busy = false,
-                    Err(NotSent::Busy) => self.busy = true,
-                    Err(NotSent::Stopped) => self.app.stopped = true,
-                },
-                // A folder that isn't admin-only is left alone: the preferences aren't kept.
-                Effect::SavePrefs => {
-                    state::save(&self.app.prefs).ok();
-                }
-                Effect::TargetShown => probe::target_shown(),
-                Effect::Frame(cmd) => self.frame_cmd = Some(cmd),
-                Effect::PickFolder => self.pick_folder = true,
-                Effect::List(request) => {
-                    if let Some(lister) = &mut self.lister {
-                        lister.start(request);
-                    }
-                }
-                // 3.3d runs the drawer's pass, announcements, focus and copies.
-                Effect::Preview(_) => {}
+        while !self.fx.is_empty() {
+            let mut fx = std::mem::take(&mut self.fx);
+            for effect in fx.drain(..) {
+                self.effect(effect);
             }
+            if self.fx.is_empty() {
+                // Its capacity is kept.
+                self.fx = fx;
+            }
+        }
+    }
+
+    fn effect(&mut self, effect: Effect) {
+        match effect {
+            Effect::Engine(command) => match self.bridge.send(command) {
+                Ok(()) => self.busy = false,
+                Err(NotSent::Busy) => self.busy = true,
+                Err(NotSent::Stopped) => self.app.stopped = true,
+            },
+            // A folder that isn't admin-only is left alone: the preferences aren't kept.
+            Effect::SavePrefs => {
+                state::save(&self.app.prefs).ok();
+            }
+            Effect::TargetShown => probe::target_shown(),
+            Effect::Frame(cmd) => self.frame_cmd = Some(cmd),
+            Effect::PickFolder => self.pick_folder = true,
+            Effect::List(request) => {
+                if let Some(lister) = &mut self.lister {
+                    lister.start(request);
+                }
+            }
+            Effect::Preview(effect) => self.preview_effect(effect),
+        }
+    }
+
+    /// The drawer's work, inline or on a thread, its announcements, focus and copies.
+    fn preview_effect(&mut self, effect: PreviewEffect) {
+        let effect = match self.worker.run(effect) {
+            Ok(Some(msg)) => {
+                self.app.update(Msg::Preview(msg), &mut self.fx);
+                return;
+            }
+            Ok(None) => return,
+            Err(effect) => effect,
+        };
+        match effect {
+            PreviewEffect::Announce(id) => {
+                let said = preview::announcement(&self.strings, id, &self.preview_op);
+                self.said.push(said);
+            }
+            PreviewEffect::FocusTyped => self.focus = Some(preview_view::TYPED),
+            PreviewEffect::CopyText(text) => self.copy = Some(text),
+            // The app carries out Engine and Close; the worker took the rest.
+            _ => {}
         }
     }
 
@@ -271,6 +328,45 @@ impl Shell {
             String::new()
         };
         palette_text(m, &self.app.palette, &mut t.palette);
+        self.preview_text();
+    }
+
+    /// The drawer's text, while it's open.
+    fn preview_text(&mut self) {
+        let Some(vm) = self.app.preview.as_deref() else {
+            return;
+        };
+        let m = &self.strings;
+        let targets = &self.app.targets;
+        let row = targets.rows.iter().find(|r| r.key == vm.target());
+        let target = row.map_or_else(String::new, |row| {
+            let kind = m.text(kind_id(row, targets.winpe));
+            let path = folder(&row.target);
+            let args: [(&str, &dyn Display); 2] = [("kind", &kind), ("path", &path)];
+            m.get("shell-target-row", &args)
+        });
+        let offline = row.is_some_and(|r| !matches!(r.target, Target::Online { .. }));
+        let undo_op = match vm.origin() {
+            PreviewOrigin::Undo { job } => self
+                .app
+                .history
+                .rows
+                .iter()
+                .find(|r| r.job == job)
+                .map(|r| m.text(&format!("op-{}", r.op.replace('.', "-")))),
+            PreviewOrigin::Page => None,
+        };
+        if let Some(op) = preview::op_title(m, vm) {
+            self.preview_op = op;
+        }
+        let cx = preview::Context {
+            target: &target,
+            offline,
+            undo_op: undo_op.as_deref(),
+            // 3.3d part 2 names the job running on the target.
+            busy_job: "",
+        };
+        preview::text(m, vm, cx, &mut self.text.preview);
     }
 }
 
@@ -541,6 +637,11 @@ impl Model for Shell {
     /// arrived before the window existed.
     fn attach(&mut self, waker: Waker) {
         let for_lister = waker.clone();
+        let for_work = waker.clone();
+        self.worker = PreviewWorker::new(Box::new(move || {
+            for_work.wake();
+        }));
+        self.worker.set_labels(preview::labels(&self.strings));
         self.lister = Some(FsLister::new(Box::new(move || {
             for_lister.wake();
         })));
@@ -558,9 +659,45 @@ impl Model for Shell {
             self.app
                 .update(Msg::Picker(PickerMsg::Listed(batch)), &mut self.fx);
         }
+        while let Some(msg) = self.worker.poll() {
+            self.app.update(Msg::Preview(msg), &mut self.fx);
+        }
         self.effects();
         self.refresh_text();
         None
+    }
+
+    /// The drawer's announcements, as A6.4 says each: polite, or assertive for a refusal.
+    fn notices(&mut self, mut f: impl FnMut(Notice<'_>)) {
+        for (text, important) in self.said.drain(..) {
+            f(Notice {
+                text: &text,
+                kind: NoticeKind::Other,
+                important,
+                replace: true,
+                activity: Activity::Review,
+            });
+        }
+    }
+
+    fn focus_request(&mut self) -> Option<Key> {
+        self.focus.take()
+    }
+
+    fn copy_request(&mut self) -> Option<String> {
+        self.copy.take()
+    }
+
+    /// The command box's Copy: `preview-cli-copied`, or `ui-copy-failed` while another app holds
+    /// the clipboard.
+    fn copied(&mut self, ok: bool) {
+        let id = if ok {
+            "preview-cli-copied"
+        } else {
+            "ui-copy-failed"
+        };
+        let said = preview::announcement(&self.strings, id, &self.preview_op);
+        self.said.push(said);
     }
 
     /// The palette, the picker's drive list, or the switcher under the pill.

@@ -24,9 +24,12 @@ use crate::{
     TextEdit, TextStyle, Tone, Track, Tri,
     composite::{
         BadgeTone, ErrorPanel, ErrorTone, PaletteRow, PaletteView, PathPicker, Toast, ToastTone,
+        drawer_is_sheet,
     },
     tokens::{self, shell},
 };
+
+use super::preview::{self, PreviewText};
 
 /// The title bar: Windows drags, double-clicks and snaps on it ([`Part::Caption`]).
 pub const TITLE_BAR: Key = Key::name("titlebar");
@@ -178,6 +181,8 @@ pub struct ShellText {
     pub title_bar_region: String,
     pub palette: PaletteText,
     pub picker: PickerText,
+    /// The Preview drawer's, while it's open (A6.4).
+    pub preview: PreviewText,
 }
 
 /// Activity's strings, and each history row's, formatted when the history came.
@@ -328,9 +333,18 @@ pub fn view(app: &App, text: &ShellText, cx: &mut Cx<'_, Msg>) {
         |cx| {
             if app.sheet.open {
                 folder_picker(app, &text.picker, cx);
-            } else {
+                return;
+            }
+            // The Preview drawer beside the page, or over it as a sheet when the window is narrow
+            // (A3.5 (6)).
+            let sheet = drawer_is_sheet(cx.viewport().w);
+            let drawer = app.preview.as_deref();
+            if drawer.is_none() || !sheet {
                 rail(app, text, cx);
                 page(app, text, cx);
+            }
+            if let Some(vm) = drawer {
+                preview::view(vm, &text.preview, sheet, cx);
             }
         },
     );

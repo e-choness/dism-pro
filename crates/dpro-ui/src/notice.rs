@@ -30,7 +30,8 @@ pub enum NoticeKind {
 
 /// Which notices replace each other: a notice with [`Notice::replace`] set drops the queued ones
 /// of the same activity, and a client speaking the newest drops older ones of it. The platform
-/// names it `DismPro.Progress.<n>`, `DismPro.Copy`, `DismPro.Count` or `DismPro.Hold`.
+/// names it `DismPro.Progress.<n>`, `DismPro.Copy`, `DismPro.Count`, `DismPro.Hold` or
+/// `DismPro.Review`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity {
     /// A job's progress, by its announcer slot.
@@ -38,6 +39,8 @@ pub enum Activity {
     Copy,
     Count,
     Hold,
+    /// The Preview drawer's: ready, stale, started, refused (TD-0009 A6.4).
+    Review,
 }
 
 /// A notice to speak. Its text is the app's, resolved from the catalog; it's borrowed, as every

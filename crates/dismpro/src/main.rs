@@ -23,6 +23,12 @@
 mod args;
 mod engine;
 #[cfg(windows)]
+mod preview;
+// The synthetic plans the benches and dpro-app's tests share, for the drawer's text tests.
+#[cfg(all(test, windows))]
+#[path = "../../dpro-app/benches/fixtures/plans.rs"]
+mod plans;
+#[cfg(windows)]
 mod shell;
 #[cfg(windows)]
 mod state;

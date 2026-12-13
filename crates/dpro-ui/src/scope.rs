@@ -17,6 +17,7 @@
 use crate::{
     Element, FocusMemo, Key, KeyCode, KeyEvent, NodeId, TABLE_BODY, Ui,
     tree::{Extra, NIL},
+    ui::ROOT,
 };
 
 /// An open scope: its node, what Esc sends it, the memo of the node focused when it appeared,
@@ -213,6 +214,39 @@ impl<M> Ui<M> {
             }
         }
         NIL
+    }
+
+    /// Moves focus to the first node keyed `key`, in tree order, if it takes focus: the model's
+    /// [`focus_request`](crate::platform::Model::focus_request), after a build. Returns whether
+    /// focus is there.
+    pub fn focus_key(&mut self, key: Key) -> bool {
+        let mut at = self.nodes[ROOT as usize].first;
+        while at != NIL {
+            let n = &self.nodes[at as usize];
+            if n.key == key {
+                let stop = self.tab_stop(at, NIL, true);
+                if stop == at {
+                    self.move_focus(at);
+                }
+                return self.focus == at;
+            }
+            if n.first != NIL {
+                at = n.first;
+                continue;
+            }
+            loop {
+                let n = &self.nodes[at as usize];
+                if n.next != NIL {
+                    at = n.next;
+                    break;
+                }
+                at = n.parent;
+                if at == ROOT || at == NIL {
+                    return false;
+                }
+            }
+        }
+        false
     }
 
     /// An Esc nothing used: what the nearest scope holding the focus sends, or with focus

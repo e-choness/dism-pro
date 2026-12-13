@@ -262,6 +262,8 @@ pub enum Activity {
     Copy,
     Count,
     Hold,
+    /// The Preview drawer's: ready, stale, started, refused (TD-0009 A6.4).
+    Review,
 }
 
 impl Notice {
@@ -287,8 +289,8 @@ impl Notice {
         }
     }
 
-    /// Its activity id into `out`: `DismPro.Progress.<n>`, `DismPro.Copy`, `DismPro.Count` or
-    /// `DismPro.Hold`.
+    /// Its activity id into `out`: `DismPro.Progress.<n>`, `DismPro.Copy`, `DismPro.Count`,
+    /// `DismPro.Hold` or `DismPro.Review`.
     pub(super) fn activity_id(&self, out: &mut String) {
         out.clear();
         out.push_str(match self.activity {
@@ -296,6 +298,7 @@ impl Notice {
             Activity::Copy => "DismPro.Copy",
             Activity::Count => "DismPro.Count",
             Activity::Hold => "DismPro.Hold",
+            Activity::Review => "DismPro.Review",
         });
         if let Activity::Progress(n) = self.activity {
             let _ = write!(out, "{n}");
@@ -370,6 +373,7 @@ mod tests {
             (Activity::Copy, "DismPro.Copy"),
             (Activity::Count, "DismPro.Count"),
             (Activity::Hold, "DismPro.Hold"),
+            (Activity::Review, "DismPro.Review"),
         ] {
             notice(false, true, activity).activity_id(&mut id);
             assert_eq!(id, want);

@@ -214,6 +214,22 @@ pub trait Model {
     /// resolved from the catalog), after every event; the host queues them with [`Ui::notify`].
     fn notices(&mut self, _f: impl FnMut(Notice<'_>)) {}
 
+    /// Text the model asks to put on the clipboard (A6's command box), taken after every event;
+    /// [`copied`](Self::copied) says whether it went.
+    fn copy_request(&mut self) -> Option<String> {
+        None
+    }
+
+    /// Whether the text [`copy_request`](Self::copy_request) gave is on the clipboard: `false`
+    /// when another app holds it.
+    fn copied(&mut self, _ok: bool) {}
+
+    /// The control the model asks to focus, taken after every event once the view is built: the
+    /// first node keyed so, if it takes focus (A6's typed confirmation, once the user chose it).
+    fn focus_request(&mut self) -> Option<Key> {
+        None
+    }
+
     // Slice 6e (TD-0009 A3.5 (12), §5.3).
 
     /// The window's [`Waker`], once, before the first frame: work the model runs on another
@@ -552,6 +568,10 @@ impl<P: Model> Host<P> {
     /// Carries out the copy, cut or paste the last input asked for, with the clipboard's text, and
     /// updates the model with the edit.
     fn clipboard(&mut self, cx: &mut WindowCx<'_>) {
+        if let Some(text) = self.model.copy_request() {
+            let ok = cx.set_clipboard_text(&text);
+            self.model.copied(ok);
+        }
         let Some(request) = self.ui.take_clipboard() else {
             return;
         };
@@ -665,6 +685,9 @@ impl<P: Model> Host<P> {
             if !fitted && !self.ui.wants_build() {
                 break;
             }
+        }
+        if let Some(key) = self.model.focus_request() {
+            self.ui.focus_key(key);
         }
     }
 
@@ -1125,6 +1148,7 @@ fn gui_notice(n: Notice<'_>) -> gui::Notice {
             Activity::Copy => gui::Activity::Copy,
             Activity::Count => gui::Activity::Count,
             Activity::Hold => gui::Activity::Hold,
+            Activity::Review => gui::Activity::Review,
         },
     }
 }

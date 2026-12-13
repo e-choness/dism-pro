@@ -8,6 +8,7 @@ pub mod cli;
 pub mod confirm;
 pub mod model;
 pub mod rows;
+pub mod work;
 
 use dpro_core::{
     id::JobId,
