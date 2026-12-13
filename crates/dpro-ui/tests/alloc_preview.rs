@@ -17,7 +17,6 @@ use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
 #[test]
-#[ignore = "slice 3.3c: lands with the code"]
 fn a_warm_frame_over_100k_changes_allocates_nothing() {
     let mut run = Run::opened(plan_at(Confirmation::TypedCount));
     assert!(run.model.vm.is_some(), "open");

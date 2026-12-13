@@ -65,7 +65,8 @@ pub use toast::{
 pub use drawer::{
     CALLOUT_TEXT, CALLOUT_TITLE, CODE_COPY, CODE_TEXT, Callout, DRAWER_BADGES, DRAWER_BODY,
     DRAWER_CANCEL, DRAWER_CLOSE, DRAWER_FOOTER, DRAWER_HEADER, DRAWER_PRIMARY, DRAWER_SUMMARY,
-    DRAWER_TITLE, DrawerFooter, DrawerFrame, DrawerPrimary, SECTION_TITLE, drawer_is_sheet,
+    DRAWER_TITLE, DrawerFooter, DrawerFrame, DrawerPrimary, FooterLead, SECTION_TITLE,
+    drawer_is_sheet,
 };
 
 pub use picker::{

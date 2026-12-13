@@ -314,8 +314,8 @@ impl App {
             Msg::Prefs(msg) => self.prefs(msg, fx),
             Msg::Command(id) => self.run(id, fx),
             Msg::Palette(msg) => self.palette(msg, fx),
-            // 3.3c routes the drawer's messages.
-            Msg::Ignored | Msg::Preview(_) => {}
+            Msg::Ignored => {}
+            Msg::Preview(msg) => self.preview(msg, fx),
             Msg::ToastView => {
                 self.toast = None;
                 self.update(Msg::Navigate(Route::Activity), fx);
@@ -483,6 +483,46 @@ impl App {
         }
     }
 
+    /// The Preview drawer's message: an `Open` opens it when it's closed; the rest go to it while
+    /// it's open.
+    #[inline(never)]
+    fn preview(&mut self, msg: PreviewMsg, fx: &mut Vec<Effect>) {
+        let mut out = Vec::new();
+        match (&mut self.preview, msg) {
+            (None, PreviewMsg::Open(open)) => {
+                self.preview = Some(Box::new(PreviewVm::open(*open, &mut out)));
+            }
+            (None, _) => return,
+            (Some(vm), msg) => vm.update(msg, &mut out),
+        }
+        self.preview_effects(out, fx);
+    }
+
+    /// The plan half of the engine's events, for the drawer; dropped while it's closed (the engine
+    /// forgets a plan nobody reviews).
+    #[inline(never)]
+    fn plan_event(&mut self, event: EngineEvent, fx: &mut Vec<Effect>) {
+        let Some(vm) = &mut self.preview else {
+            return;
+        };
+        let mut out = Vec::new();
+        vm.engine(event, &mut out);
+        self.preview_effects(out, fx);
+    }
+
+    /// What the drawer asked for: its engine commands go to the bridge, `Close` closes it, and the
+    /// rest are the binary's.
+    fn preview_effects(&mut self, out: Vec<PreviewEffect>, fx: &mut Vec<Effect>) {
+        for effect in out {
+            match effect {
+                PreviewEffect::Engine(command) => self.command(command, fx),
+                PreviewEffect::Close => self.preview = None,
+                effect => fx.push(Effect::Preview(effect)),
+            }
+        }
+        self.rev.bump();
+    }
+
     fn command(&self, command: EngineCommand, fx: &mut Vec<Effect>) {
         if !self.stopped {
             fx.push(Effect::Engine(command));
@@ -524,14 +564,13 @@ impl App {
                 self.targets.rev.bump();
             }
             EngineEvent::History { target, rows } => self.history(target, rows),
-            // Jobs start from A6's drawer (3.3); 5d draws what the bridge reports.
-            // 3.3c routes the plan half to the drawer.
-            EngineEvent::Progress { .. }
-            | EngineEvent::Planned { .. }
+            // Jobs start from A6's drawer; 5d draws what the bridge reports.
+            EngineEvent::Progress { .. } => {}
+            event @ (EngineEvent::Planned { .. }
             | EngineEvent::PlanFailed { .. }
             | EngineEvent::Checked { .. }
             | EngineEvent::Started { .. }
-            | EngineEvent::Refused { .. } => {}
+            | EngineEvent::Refused { .. }) => self.plan_event(event, fx),
             EngineEvent::Stopped => self.stopped = true,
         }
         self.rev.bump();

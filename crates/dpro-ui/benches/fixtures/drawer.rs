@@ -22,7 +22,8 @@ use dpro_ui::{
     Landmark, Look, Mods, Motion, Point, RectPx, Size, Style, TextStyle, Theme, Tri, Ui,
     accesskit::{Node, NodeId as AkId, TreeUpdate},
     composite::{
-        BadgeSpec, BadgeTone, Callout, DrawerFooter, DrawerFrame, DrawerPrimary, drawer_is_sheet,
+        BadgeSpec, BadgeTone, Callout, DrawerFooter, DrawerFrame, DrawerPrimary, FooterLead,
+        drawer_is_sheet,
     },
     tokens::{self, SPACE, font},
 };
@@ -200,12 +201,15 @@ pub(crate) fn view(m: &Model, cx: &mut Cx<'_, Msg>) {
                     title: DRAWER_TITLE,
                     summary: Some(("2.3 GB", "to free · 20 items")),
                     badges: &BADGES,
+                    description: "",
                     close: || Msg::Close,
                     close_label: CLOSE,
                     footer: DrawerFooter {
+                        lead: FooterLead::None,
                         cancel: (CANCEL, Msg::Cancel),
                         primary: DrawerPrimary::Hold(HOLD, || Msg::Delete, || Msg::Confirm),
-                        applying: false,
+                        disabled: false,
+                        description: "",
                     },
                     sheet,
                     region: REGION,

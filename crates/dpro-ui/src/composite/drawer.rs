@@ -17,7 +17,7 @@
 
 use crate::{
     Align, Axes, Axis, Cx, Dim, Edge, Element, Icon, Insets, Justify, Key, Landmark, Look, NodeId,
-    Radius, Size, Style, TextStyle, Tone,
+    Radius, Size, Style, TextEdit, TextStyle, Tone,
     composite::BadgeSpec,
     tokens::{SPACE, drawer, font},
     tree::NIL,
@@ -58,6 +58,8 @@ const TITLE_ROW: Key = Key::name("dpro-ui.drawer.title.row");
 const CLOSE_GLYPH: Key = Key::name("dpro-ui.drawer.close.glyph");
 const FIGURE: Key = Key::name("dpro-ui.drawer.figure");
 const CAPTION: Key = Key::name("dpro-ui.drawer.caption");
+const LEAD: Key = Key::name("dpro-ui.drawer.lead");
+const LEAD_LABEL: Key = Key::name("dpro-ui.drawer.lead.label");
 
 /// A drawer, as a view describes it for [`Cx::drawer`].
 #[derive(Clone, Debug)]
@@ -67,6 +69,9 @@ pub struct DrawerFrame<'s, M> {
     /// The large figure and its caption ("2.3 GB", "to free · 41 items").
     pub summary: Option<(&'s str, &'s str)>,
     pub badges: &'s [BadgeSpec<'s>],
+    /// The pane's description, for a client: what the drawer holds, in a sentence (A6's ready
+    /// sentence and target line); empty for none.
+    pub description: &'s str,
     /// What Close and Esc send.
     pub close: fn() -> M,
     /// Close's name: `ui-drawer-close`.
@@ -79,19 +84,44 @@ pub struct DrawerFrame<'s, M> {
     pub region: &'s str,
 }
 
-/// A drawer's footer: Cancel, then the primary action.
+/// A drawer's footer: what leads it, Cancel, then the primary action.
 #[derive(Clone, Debug)]
 pub struct DrawerFooter<'s, M> {
+    /// Before Cancel: "Confirm by typing instead", or the typed confirmation's field (A6).
+    pub lead: FooterLead<'s, M>,
     /// Cancel's label (`ui-drawer-cancel`) and message.
     pub cancel: (&'s str, M),
     pub primary: DrawerPrimary<'s, M>,
-    /// The job is applying: the primary action is disabled (A6 shows the progress).
-    pub applying: bool,
+    /// The primary action is disabled: applying, nothing chosen yet, a typed count that doesn't
+    /// match, a busy target.
+    pub disabled: bool,
+    /// The primary action's description, for a client (the hold's tip, why it's disabled); empty
+    /// for none.
+    pub description: &'s str,
+}
+
+/// What leads a drawer's footer, before Cancel.
+#[derive(Clone, Debug)]
+pub enum FooterLead<'s, M> {
+    None,
+    /// A subtle button: its key, label and message.
+    Button(Key, &'s str, M),
+    /// A field over the footer's width, its label above it: what it shows, each edit's message,
+    /// and what Enter in it sends.
+    Field {
+        key: Key,
+        label: &'s str,
+        value: &'s str,
+        edit: fn(TextEdit) -> M,
+        submit: M,
+    },
 }
 
 /// The footer's primary action.
 #[derive(Clone, Debug)]
 pub enum DrawerPrimary<'s, M> {
+    /// Nothing to apply yet, or nothing to do: Cancel alone.
+    None,
     /// A plain action, in the accent: its label and message.
     Apply(&'s str, M),
     /// A danger action held to apply ([`Element::hold`]): its label, what it sends once held for
@@ -177,38 +207,39 @@ impl<M: Clone> Cx<'_, M> {
             }
         };
         let (mut close, mut viewport, mut focus) = (NIL, NIL, NIL);
-        let id = self.add_with(
-            Element::scope(key)
-                .on_escape(d.close)
-                .style(size)
-                .look(PANE)
-                .name(d.title)
-                .landmark(Landmark::Region { kind: d.region }),
-            |cx| {
-                close = header(cx, d);
-                let el = match kind {
-                    Body::Scroll => Element::scroll(DRAWER_BODY, Axes::Y),
-                    Body::Fill => Element::stack(DRAWER_BODY),
-                };
-                viewport = cx
-                    .add_with(
-                        el.style(Style {
-                            grow: 1.0,
-                            gap: drawer::GAP,
-                            padding: Insets {
-                                left: drawer::PAD_X,
-                                top: 0.0,
-                                right: drawer::PAD_X,
-                                bottom: drawer::GAP,
-                            },
-                            ..Style::default()
-                        }),
-                        |cx| focus = body(cx),
-                    )
-                    .index;
-                footer(cx, &d.footer);
-            },
-        );
+        let mut pane = Element::scope(key)
+            .on_escape(d.close)
+            .style(size)
+            .look(PANE)
+            .name(d.title)
+            .landmark(Landmark::Region { kind: d.region });
+        if !d.description.is_empty() {
+            pane = pane.describe(d.description);
+        }
+        let id = self.add_with(pane, |cx| {
+            close = header(cx, d);
+            let el = match kind {
+                Body::Scroll => Element::scroll(DRAWER_BODY, Axes::Y),
+                Body::Fill => Element::stack(DRAWER_BODY),
+            };
+            viewport = cx
+                .add_with(
+                    el.style(Style {
+                        grow: 1.0,
+                        gap: drawer::GAP,
+                        padding: Insets {
+                            left: drawer::PAD_X,
+                            top: 0.0,
+                            right: drawer::PAD_X,
+                            bottom: drawer::GAP,
+                        },
+                        ..Style::default()
+                    }),
+                    |cx| focus = body(cx),
+                )
+                .index;
+            footer(cx, &d.footer);
+        });
         // Opening moves focus where the body says, else to its first control, else to Close.
         if self.ui.scope_opened(id.index) {
             if focus == NIL {
@@ -420,13 +451,15 @@ fn footer<M: Clone>(cx: &mut Cx<'_, M>, f: &DrawerFooter<'_, M>) {
             ..Style::default()
         }),
         |cx| {
+            lead(cx, &f.lead, button);
             let (label, msg) = &f.cancel;
             cx.add(
                 Element::button(DRAWER_CANCEL, label, msg.clone())
                     .style(button)
                     .look(Look::SECONDARY),
             );
-            let primary = match &f.primary {
+            let mut primary = match &f.primary {
+                DrawerPrimary::None => return,
                 DrawerPrimary::Apply(label, msg) => {
                     Element::button(DRAWER_PRIMARY, label, msg.clone()).look(Look::PRIMARY)
                 }
@@ -436,11 +469,14 @@ fn footer<M: Clone>(cx: &mut Cx<'_, M>, f: &DrawerFooter<'_, M>) {
                         .look(Look::DANGER)
                 }
             };
+            if !f.description.is_empty() {
+                primary = primary.describe(f.description);
+            }
             cx.add(
                 primary
                     .style(button)
                     .text_style(STRONG)
-                    .enabled(!f.applying),
+                    .enabled(!f.disabled),
             );
         },
     );
@@ -529,3 +565,52 @@ const MONO: TextStyle = TextStyle {
     mono: true,
     wrap: true,
 };
+
+/// What leads the footer: a subtle button, or a field under its label that takes the footer's
+/// first line (Cancel and the primary action wrap under it).
+fn lead<M: Clone>(cx: &mut Cx<'_, M>, lead: &FooterLead<'_, M>, button: Style) {
+    match lead {
+        FooterLead::None => {}
+        FooterLead::Button(key, label, msg) => {
+            cx.add(
+                Element::button(*key, label, msg.clone())
+                    .style(button)
+                    .look(Look::SUBTLE),
+            );
+        }
+        FooterLead::Field {
+            key,
+            label,
+            value,
+            edit,
+            submit,
+        } => {
+            cx.add_with(
+                Element::stack(LEAD).style(Style {
+                    gap: SPACE[1],
+                    grow: 1.0,
+                    min: Size {
+                        w: drawer::MIN_W - 2.0 * drawer::PAD_X,
+                        h: 0.0,
+                    },
+                    ..Style::default()
+                }),
+                |cx| {
+                    cx.add(Element::text(LEAD_LABEL, label).text_style(PROSE));
+                    cx.add(
+                        Element::field(*key, value, *edit)
+                            .name(label)
+                            .submit(submit.clone())
+                            .style(Style {
+                                min: Size {
+                                    w: drawer::TYPED_W,
+                                    h: drawer::BUTTON_H,
+                                },
+                                ..Style::default()
+                            }),
+                    );
+                },
+            );
+        }
+    }
+}

@@ -891,6 +891,13 @@ pub mod tokens {
         pub const CODE_PAD: f32 = 12.0;
         /// The code block's Copy button's least height.
         pub const COPY_H: f32 = 32.0;
+        /// The Preview drawer's Summary table (A6.4): the group column's narrowest, and the Size
+        /// and Undo columns' widths.
+        pub const GROUP_MIN: f32 = 140.0;
+        pub const SIZE_W: f32 = 80.0;
+        pub const UNDO_W: f32 = 132.0;
+        /// The typed confirmation's field: its width before Cancel, on the footer's first line.
+        pub const TYPED_W: f32 = 160.0;
     }
 
     /// Slides (A3.5 addition 11).

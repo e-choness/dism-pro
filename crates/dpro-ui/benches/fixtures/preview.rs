@@ -259,6 +259,7 @@ pub(crate) fn text(vm: &PreviewVm, t: &mut PreviewText) {
         title: "Review changes".into(),
         target: "Target: This PC".into(),
         tabs: ["Summary".into(), String::new()],
+        columns: ["Group".into(), "Size".into(), "Undo".into()],
         cli_label: "Same action from the command line".into(),
         cli_copy: "Copy command".into(),
         close: "Close".into(),
@@ -339,20 +340,21 @@ pub(crate) fn text(vm: &PreviewVm, t: &mut PreviewText) {
             } else {
                 String::new()
             },
-            undo: match g.permanent {
-                0 => "Undoable".into(),
-                p if p == g.changes => "Permanent".into(),
-                p => format!("{p} permanent"),
+            undo: {
+                let mut undo = match g.permanent {
+                    0 => String::from("Undoable"),
+                    p if p == g.changes => String::from("Permanent"),
+                    p => format!("{p} permanent"),
+                };
+                if g.restart > 0 {
+                    undo.push_str(" · Restart");
+                }
+                undo
             },
             tone: if g.permanent == 0 {
                 BadgeTone::Undoable
             } else {
                 BadgeTone::Permanent
-            },
-            restart: if g.restart > 0 {
-                "Restart".into()
-            } else {
-                String::new()
             },
         });
     }

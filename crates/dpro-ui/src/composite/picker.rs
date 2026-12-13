@@ -32,7 +32,7 @@ use crate::{
     TextEdit,
     composite::{
         DRAWER_CANCEL, DRAWER_CLOSE, DRAWER_FOOTER, DRAWER_PRIMARY, DRAWER_TITLE, DrawerFooter,
-        DrawerFrame, DrawerPrimary, ErrorPanel,
+        DrawerFrame, DrawerPrimary, ErrorPanel, FooterLead,
     },
     tokens::{SPACE, picker},
     tree::NIL,
@@ -121,9 +121,11 @@ impl<M: Clone> Cx<'_, M> {
             title: p.title,
             summary: None,
             badges: &[],
+            description: "",
             close: p.close,
             close_label: p.close_label,
             footer: DrawerFooter {
+                lead: FooterLead::None,
                 cancel: (p.cancel, (p.close)()),
                 // A disabled button still needs a message; it never sends it.
                 primary: DrawerPrimary::Apply(
@@ -131,7 +133,8 @@ impl<M: Clone> Cx<'_, M> {
                     select.clone().unwrap_or_else(|| (p.close)()),
                 ),
                 // Nothing to choose yet: the footer's disabled primary.
-                applying: select.is_none(),
+                disabled: select.is_none(),
+                description: "",
             },
             sheet: true,
             region: p.region,

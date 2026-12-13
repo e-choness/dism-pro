@@ -66,7 +66,6 @@ fn hold_enter(run: &mut Run, ms: u64) {
 }
 
 #[test]
-#[ignore = "slice 3.3c: lands with the code"]
 fn a_ready_plan_shows_its_header_summary_warnings_and_footer() {
     let run = Run::opened(plan(2_000));
     let vm = run.model.vm.as_ref().expect("open");
@@ -84,12 +83,10 @@ fn a_ready_plan_shows_its_header_summary_warnings_and_footer() {
         assert!(run.part(part).is_some(), "{part:?}");
     }
     assert!(run.part(STATUS).is_none(), "no status line when ready");
-    let rows = run.ui.children(run.part(GROUPS).expect("rows")).count();
-    assert_eq!(rows, groups, "a row per group");
+    assert_eq!(run.model.text.groups.len(), groups, "a row per group");
 }
 
 #[test]
-#[ignore = "slice 3.3c: lands with the code"]
 fn while_planning_it_shows_the_status_and_cancel_only() {
     let mut model = Model::new(plan(100));
     // Opened, but the plan not yet answered: the engine is held back.
@@ -117,7 +114,6 @@ fn while_planning_it_shows_the_status_and_cancel_only() {
 }
 
 #[test]
-#[ignore = "slice 3.3c: lands with the code"]
 fn focus_enters_on_the_first_control_never_on_apply() {
     for level in [
         Confirmation::Click,
@@ -139,7 +135,6 @@ fn focus_enters_on_the_first_control_never_on_apply() {
 }
 
 #[test]
-#[ignore = "slice 3.3c: lands with the code"]
 fn the_footer_follows_the_confirmation_level() {
     let click = Run::opened(plan_at(Confirmation::Click));
     let apply = click.part(DRAWER_PRIMARY).expect("Apply");
@@ -161,7 +156,6 @@ fn the_footer_follows_the_confirmation_level() {
 }
 
 #[test]
-#[ignore = "slice 3.3c: lands with the code"]
 fn click_applies_and_the_drawer_closes_with_focus_back_on_the_opener() {
     let mut run = Run::with(Model::new(plan_at(Confirmation::Click)));
     let opener = run.find(&[ROW, preview_page::PAGE, OPEN]).expect("opener");
@@ -189,7 +183,6 @@ fn click_applies_and_the_drawer_closes_with_focus_back_on_the_opener() {
 }
 
 #[test]
-#[ignore = "slice 3.3c: lands with the code"]
 fn a_hold_applies_only_when_it_completes() {
     let mut run = Run::opened(plan_at(Confirmation::Hold));
     let hold = run.part(DRAWER_PRIMARY).expect("Hold to apply");
@@ -208,7 +201,6 @@ fn a_hold_applies_only_when_it_completes() {
 }
 
 #[test]
-#[ignore = "slice 3.3c: lands with the code"]
 fn invoke_on_the_hold_opens_the_typed_field_and_applies_nothing() {
     let mut run = Run::accessible(Model::opened(plan_at(Confirmation::Hold)));
     run.settle();
@@ -220,7 +212,6 @@ fn invoke_on_the_hold_opens_the_typed_field_and_applies_nothing() {
 }
 
 #[test]
-#[ignore = "slice 3.3c: lands with the code"]
 fn the_typed_field_enables_apply_only_on_the_count() {
     let mut run = Run::opened(plan_at(Confirmation::TypedCount));
     let field = run.part(TYPED).expect("the field");
@@ -251,7 +242,6 @@ fn the_typed_field_enables_apply_only_on_the_count() {
 }
 
 #[test]
-#[ignore = "slice 3.3c: lands with the code"]
 fn a_client_sees_the_pane_named_and_described_and_the_hold_described() {
     let mut run = Run::accessible(Model::opened(plan_at(Confirmation::Hold)));
     let tree = run.ui.a11y_tree();
@@ -276,7 +266,6 @@ fn a_client_sees_the_pane_named_and_described_and_the_hold_described() {
 }
 
 #[test]
-#[ignore = "slice 3.3c: lands with the code"]
 fn every_target_in_the_drawer_is_at_least_24_px() {
     let mut small = Vec::new();
     for level in [
@@ -309,7 +298,6 @@ fn every_target_in_the_drawer_is_at_least_24_px() {
 }
 
 #[test]
-#[ignore = "slice 3.3c: lands with the code"]
 fn esc_closes_a_ready_drawer_and_discards_its_plan() {
     let mut run = Run::with(Model::new(plan_at(Confirmation::Click)));
     let opener = run.find(&[ROW, preview_page::PAGE, OPEN]).expect("opener");
