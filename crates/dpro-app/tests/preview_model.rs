@@ -65,7 +65,9 @@ fn push(b: &mut PlanBuilder, i: usize, s: Spec) {
             source: None,
         },
     };
-    let reversibility = match s.rev % 4 {
+    // A delete is always permanent (PlanBuilder refuses anything else).
+    let rev = if s.kind % 4 == 1 { 3 } else { s.rev % 4 };
+    let reversibility = match rev {
         0 => Reversibility::Reversible,
         1 => Reversibility::ReversibleUntil {
             until: UnixMillis(MADE_AT.0 + DAY * u64::from(s.rev)),
@@ -121,7 +123,6 @@ fn check_totals(plan: &Plan, m: &PreviewModel) {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn named_groups_become_rows_in_plan_order() {
     let plan = plans::grouped(70_000);
     let m = model(&plan);
@@ -150,7 +151,6 @@ fn named_groups_become_rows_in_plan_order() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn ungrouped_changes_get_a_row_per_action_where_it_first_appears() {
     let plan = plans::ungrouped(60_000);
     let m = model(&plan);
@@ -180,7 +180,6 @@ fn ungrouped_changes_get_a_row_per_action_where_it_first_appears() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn gaps_between_named_groups_and_mixed_actions() {
     let mut b = builder();
     let first = b.atom("group-a").unwrap();
@@ -232,7 +231,6 @@ fn gaps_between_named_groups_and_mixed_actions() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn reasons_most_frequent_first_and_the_rest_counted() {
     let mut b = builder();
     let mut i = 0;
@@ -263,7 +261,6 @@ fn reasons_most_frequent_first_and_the_rest_counted() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn days_round_up_and_are_at_least_one() {
     let m = model(&plans::native_irreversible());
     let at = |days_x100: u64| UnixMillis(MADE_AT.0 + DAY * days_x100 / 100);
@@ -280,7 +277,6 @@ fn days_round_up_and_are_at_least_one() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn one_native_permanent_change() {
     let plan = plans::native_irreversible();
     let m = model(&plan);
@@ -293,7 +289,6 @@ fn one_native_permanent_change() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn reversible_via_counts_as_undoable_by_its_inverse() {
     let mut b = builder();
     push(&mut b, 0, spec(3, 2));
@@ -334,10 +329,65 @@ fn arb_plan() -> impl Strategy<Value = Plan> {
 
 proptest! {
     #[test]
-    #[ignore = "slice 3.3b: lands with the code"]
     fn rows_sum_to_the_summary(plan in arb_plan()) {
         let m = model(&plan);
         check_totals(&plan, &m);
         prop_assert!(m.groups.iter().all(|g| g.changes > 0));
     }
+}
+
+#[test]
+fn plan_rows_give_the_tables_text_and_keys() {
+    use dpro_app::{
+        preview::{
+            ActionLabels, PlanRows,
+            rows::{COL_ACTION, COL_SIZE, COL_SUBJECT, COL_UNDO, UndoClass, undo_class},
+        },
+        table::{Cell, ColumnId, RowKey, RowSource},
+    };
+    use dpro_core::plan::ACTION_KEYS;
+
+    let labels = ActionLabels {
+        actions: ACTION_KEYS.map(|k| k.to_uppercase().into_boxed_str()),
+        undo: ["undo", "until", "via", "permanent"].map(Into::into),
+    };
+    let plan = plans::grouped(2_000);
+    let rows = PlanRows::new(&plan, &labels);
+    assert_eq!(rows.len(), 2_000);
+    assert_eq!(rows.key(1_234), RowKey(1_234));
+    assert_eq!(
+        rows.cell(5, COL_ACTION),
+        Cell::Text("CHANGE-FILE_QUARANTINE")
+    );
+    assert!(matches!(rows.cell(5, COL_SIZE), Cell::Size(b) if b.0 > 0));
+    assert_eq!(rows.cell(0, COL_UNDO), Cell::Text("permanent"));
+    assert_eq!(rows.cell(5, COL_UNDO), Cell::Text("undo"));
+    assert_eq!(rows.cell(50, COL_UNDO), Cell::Text("until"));
+    let Cell::Mono(ok) = rows.cell(998, COL_SUBJECT) else {
+        panic!("not mono")
+    };
+    assert!(ok.starts_with(r"C:\Users\Someone\AppData\Local\Temp\cache-"));
+    // Change 999's path holds a lone surrogate's bytes: its text stops before them.
+    let Cell::Mono(broken) = rows.cell(999, COL_SUBJECT) else {
+        panic!("not mono")
+    };
+    let raw = plan
+        .strings()
+        .resolve_lossy(match plan.changes()[999].kind {
+            ChangeKind::FileQuarantine { path, .. } => path,
+            _ => unreachable!(),
+        });
+    let lossy = raw.unwrap();
+    assert!(lossy.contains('\u{FFFD}'));
+    assert!(lossy.starts_with(broken) && broken.len() < lossy.len());
+    assert_eq!(rows.cell(2_000, COL_ACTION), Cell::Empty, "past the end");
+    assert_eq!(rows.cell(5, ColumnId(9)), Cell::Empty);
+
+    let native = plans::native_irreversible();
+    let rows = PlanRows::new(&native, &labels);
+    assert_eq!(rows.cell(0, COL_SIZE), Cell::Empty, "not a file change");
+    let via = Reversibility::ReversibleVia {
+        inverse: Box::new(ChangeKind::PackageAdd { path: 0u32 }),
+    };
+    assert_eq!(undo_class(&via), UndoClass::Via);
 }

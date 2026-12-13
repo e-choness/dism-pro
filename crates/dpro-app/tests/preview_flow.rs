@@ -126,7 +126,6 @@ fn typed(vm: &mut PreviewVm, text: &str) {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn a_plan_makes_the_drawer_ready_and_an_empty_one_says_so() {
     let (vm, id) = ready(plan_needing(Confirmation::Click));
     assert_eq!(vm.plan().unwrap().id, id);
@@ -144,7 +143,6 @@ fn a_plan_makes_the_drawer_ready_and_an_empty_one_says_so() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn a_large_plan_is_counted_off_the_thread_and_stale_models_are_dropped() {
     let mut vm = opened();
     let n = u32::try_from(INLINE_MAX).unwrap() + 1;
@@ -171,7 +169,6 @@ fn a_large_plan_is_counted_off_the_thread_and_stale_models_are_dropped() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn click_applies_with_its_button() {
     let (mut vm, id) = ready(plan_needing(Confirmation::Click));
     let fx = send(&mut vm, M::Apply);
@@ -188,7 +185,6 @@ fn click_applies_with_its_button() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn hold_applies_when_the_hold_completes_or_by_typing_instead() {
     let (mut vm, id) = ready(plan_needing(Confirmation::Hold));
     assert_eq!(send(&mut vm, M::Apply), [], "Hold has no click");
@@ -225,7 +221,6 @@ fn hold_applies_when_the_hold_completes_or_by_typing_instead() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn typed_count_applies_only_once_the_count_matches() {
     let (mut vm, id) = ready(plan_needing(Confirmation::TypedCount));
     assert!(vm.confirm().typing());
@@ -247,7 +242,6 @@ fn typed_count_applies_only_once_the_count_matches() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn matches_drops_separators_and_refuses_the_rest() {
     let mut c = ConfirmUi::new(Confirmation::TypedCount);
     let mut set = |text: &str| {
@@ -284,7 +278,6 @@ fn matches_drops_separators_and_refuses_the_rest() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn edits_stay_within_the_field_and_on_character_boundaries() {
     let mut c = ConfirmUi::new(Confirmation::TypedCount);
     c.edit(0, 0, "12");
@@ -305,7 +298,6 @@ fn edits_stay_within_the_field_and_on_character_boundaries() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn started_closes_and_announces_refusals_keep_the_drawer() {
     let (mut vm, id) = ready(plan_needing(Confirmation::Click));
     send(&mut vm, M::Apply);
@@ -347,7 +339,6 @@ fn started_closes_and_announces_refusals_keep_the_drawer() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn activation_and_a_finished_job_check_the_plan_early() {
     let (mut vm, id) = ready(plan_needing(Confirmation::Click));
     assert_eq!(send(&mut vm, M::TargetJobEnded(TargetKey(9))), []);
@@ -375,7 +366,6 @@ fn activation_and_a_finished_job_check_the_plan_early() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn apply_waits_while_the_target_is_busy() {
     let (mut vm, _) = ready(plan_needing(Confirmation::Click));
     assert_eq!(
@@ -410,7 +400,6 @@ fn apply_waits_while_the_target_is_busy() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn switching_target_closes_and_forgets_the_plan() {
     let (mut vm, id) = ready(plan_needing(Confirmation::Click));
     assert_eq!(send(&mut vm, M::TargetSwitched(T)), []);
@@ -428,7 +417,6 @@ fn switching_target_closes_and_forgets_the_plan() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn cancel_does_what_the_state_needs() {
     let mut vm = opened();
     let fx = send(&mut vm, M::Cancel);
@@ -461,7 +449,6 @@ fn cancel_does_what_the_state_needs() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn an_open_while_applying_waits_for_the_answer() {
     let (mut vm, id) = ready(plan_needing(Confirmation::Click));
     send(&mut vm, M::Apply);
@@ -504,7 +491,6 @@ fn an_open_while_applying_waits_for_the_answer() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn answers_to_older_requests_are_dropped() {
     let mut vm = opened();
     let old = RequestId::next();
@@ -536,7 +522,6 @@ fn answers_to_older_requests_are_dropped() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn review_again_plans_the_same_request_anew() {
     let (mut vm, id) = ready(plan_needing(Confirmation::Click));
     send(&mut vm, M::Tab(PreviewTab::Changes));
@@ -571,7 +556,6 @@ fn review_again_plans_the_same_request_anew() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn undo_origin_and_the_command_box() {
     let mut fx = Vec::new();
     let job = JobId::from_parts(UnixMillis(5), 6);

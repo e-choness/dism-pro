@@ -1,7 +1,7 @@
 //! The All changes tab's rows (TD-0009 A6.5): a plan as A2's `RowSource`, for the table's sort
 //! and filter keys.
 
-use dpro_core::plan::{ACTIONS, Plan};
+use dpro_core::plan::{ACTIONS, ChangeKind, Plan, Reversibility, Subject};
 
 use crate::table::{Cell, ColumnId, RowKey, RowSource};
 
@@ -57,8 +57,42 @@ impl RowSource for PlanRows<'_> {
     }
 
     fn cell(&self, row: u32, col: ColumnId) -> Cell<'_> {
-        // Slice 3.3b's measure commit: the cells land with the code.
-        let _ = (row, col, self.labels);
-        Cell::Empty
+        let Some(c) = self.plan.changes().get(row as usize) else {
+            return Cell::Empty;
+        };
+        match col {
+            COL_ACTION => Cell::Text(&self.labels.actions[c.kind.action_index()]),
+            COL_SUBJECT => {
+                let (Subject::One(atom) | Subject::KeyValue(atom, _)) = c.kind.subject();
+                let bytes = self.plan.strings().get(*atom).unwrap_or_default();
+                Cell::Mono(valid_prefix(bytes))
+            }
+            COL_SIZE => match c.kind {
+                ChangeKind::FileQuarantine { unique_bytes, .. }
+                | ChangeKind::FileDelete { unique_bytes, .. } => Cell::Size(unique_bytes),
+                _ => Cell::Empty,
+            },
+            COL_UNDO => Cell::Text(&self.labels.undo[undo_class(&c.reversibility) as usize]),
+            _ => Cell::Empty,
+        }
+    }
+}
+
+/// How `r` is undone.
+#[must_use]
+pub const fn undo_class<S>(r: &Reversibility<S>) -> UndoClass {
+    match r {
+        Reversibility::Reversible => UndoClass::Undoable,
+        Reversibility::ReversibleUntil { .. } => UndoClass::Until,
+        Reversibility::ReversibleVia { .. } => UndoClass::Via,
+        Reversibility::Irreversible { .. } => UndoClass::Permanent,
+    }
+}
+
+/// The longest valid UTF-8 prefix: a name that isn't valid UTF-8 sorts and filters by it.
+fn valid_prefix(bytes: &[u8]) -> &str {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(e) => std::str::from_utf8(&bytes[..e.valid_up_to()]).unwrap_or_default(),
     }
 }

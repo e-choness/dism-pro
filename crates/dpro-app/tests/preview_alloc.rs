@@ -34,7 +34,6 @@ fn held(s: &Stats) -> isize {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn the_preview_is_sized_by_its_groups() {
     let whole = Region::new(GLOBAL);
     let plan = Arc::new(plans::grouped(100_000));

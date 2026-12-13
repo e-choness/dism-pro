@@ -48,9 +48,21 @@ impl ConfirmUi {
     }
 
     /// Replaces bytes `start..end` of the field with `insert`, keeping it within
-    /// [`TYPED_MAX`] bytes and on character boundaries.
+    /// [`TYPED_MAX`] bytes and on character boundaries. An edit outside the text, or one that
+    /// splits a character, is ignored.
     pub fn edit(&mut self, start: u32, end: u32, insert: &str) {
-        let _ = (start, end, insert);
+        let at = |n: u32| usize::try_from(n).unwrap_or(usize::MAX);
+        let (start, end) = (at(start), at(end));
+        let fits = start <= end && end <= self.text.len();
+        if !fits || !self.text.is_char_boundary(start) || !self.text.is_char_boundary(end) {
+            return;
+        }
+        let room = TYPED_MAX.saturating_sub(self.text.len() - (end - start));
+        let mut cut = insert.len().min(room);
+        while !insert.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        self.text.replace_range(start..end, &insert[..cut]);
     }
 
     /// Whether the field says `count`: digits only once whitespace (U+00A0 and U+202F
@@ -58,7 +70,21 @@ impl ConfirmUi {
     /// 100000.
     #[must_use]
     pub fn matches(&self, count: u64) -> bool {
-        let _ = count;
-        false
+        let mut n: u64 = 0;
+        let mut digits = 0;
+        for c in self.text.chars() {
+            if c.is_whitespace() || matches!(c, ',' | '.' | '\'' | '\u{2019}') {
+                continue;
+            }
+            let Some(d) = c.to_digit(10).filter(|_| c.is_ascii_digit()) else {
+                return false;
+            };
+            let Some(next) = n.checked_mul(10).and_then(|n| n.checked_add(u64::from(d))) else {
+                return false;
+            };
+            n = next;
+            digits += 1;
+        }
+        digits > 0 && n == count
     }
 }

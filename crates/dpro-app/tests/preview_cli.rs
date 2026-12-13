@@ -122,7 +122,6 @@ fn args_of(target: &Target, op: &OpRequest) -> (Vec<String>, bool) {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn each_target_kind_writes_its_spec() {
     let op = OpRequest::Purge;
     let cases = [
@@ -159,7 +158,6 @@ fn each_target_kind_writes_its_spec() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn every_request_reads_back_as_its_arguments() {
     let job = JobId::from_parts(UnixMillis(7), 8);
     let ops = [
@@ -204,7 +202,6 @@ fn every_request_reads_back_as_its_arguments() {
 /// Microsoft's table (A6.3), as arguments the command box must pass unchanged: `a b c`,
 /// `"ab\"c"`, `a\\\b`, `a\\\"b`, `a\\\\"b c" d e`, and a trailing backslash inside quotes.
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn quoting_survives_the_documented_cases_and_the_shell_characters() {
     let tricky = [
         "a b c",
@@ -240,7 +237,6 @@ fn quoting_survives_the_documented_cases_and_the_shell_characters() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn bare_where_safe_and_quoted_where_not() {
     let text = |name: &str| {
         let op = OpRequest::Features {
@@ -262,7 +258,6 @@ fn bare_where_safe_and_quoted_where_not() {
 }
 
 #[test]
-#[ignore = "slice 3.3b: lands with the code"]
 fn long_commands_are_measured_and_bad_paths_refused() {
     let names: Vec<String> = (0..1_000).map(|i| format!("Feature-{i:04}")).collect();
     let op = OpRequest::Features {

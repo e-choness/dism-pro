@@ -3,7 +3,7 @@
 
 use dpro_core::{
     intern::Atom,
-    plan::{Confirmation, Plan},
+    plan::{ACTION_KEYS, ACTIONS, Change, Confirmation, Plan, Reversibility},
     units::{Bytes, UnixMillis},
 };
 
@@ -56,6 +56,20 @@ pub struct GroupRow {
     pub restart: u64,
 }
 
+impl GroupRow {
+    const fn new(title: GroupTitle, action: &'static str) -> Self {
+        Self {
+            title,
+            action: Some(action),
+            changes: 0,
+            unique_bytes: Bytes::ZERO,
+            permanent: 0,
+            earliest: None,
+            restart: 0,
+        }
+    }
+}
+
 /// The drawer's Summary of one plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviewModel {
@@ -69,15 +83,62 @@ pub struct PreviewModel {
     pub made_at: UnixMillis,
 }
 
+/// No derived row yet for an action.
+const NONE: u32 = u32::MAX;
+
+fn earlier(a: Option<UnixMillis>, b: UnixMillis) -> UnixMillis {
+    a.map_or(b, |a| a.min(b))
+}
+
 impl PreviewModel {
-    /// One pass over `plan` in order.
+    /// One pass over `plan` in order: changes inside a named group add to its row, the others to
+    /// their action's row, made where the action first appears. Reads no strings; allocates only
+    /// as rows and reasons appear.
     #[must_use]
     pub fn build(plan: &Plan, made_at: UnixMillis) -> Self {
-        // Slice 3.3b's measure commit: the pass lands with the code.
+        let mut totals = Totals::default();
+        let mut rows: Vec<GroupRow> = Vec::new();
+        let mut reasons: Vec<(Atom, u64)> = Vec::new();
+        let mut derived = [NONE; ACTIONS];
+        let mut named = plan.groups().iter().peekable();
+        // The row of the named group the walk is in, and where that group ends.
+        let mut current: Option<(usize, u32)> = None;
+        for (i, change) in (0u32..).zip(plan.changes()) {
+            if current.is_some_and(|(_, end)| i >= end) {
+                current = None;
+            }
+            if current.is_none()
+                && let Some(g) = named.next_if(|g| g.start == i)
+            {
+                let action = change.kind.action_key();
+                let title = GroupTitle::Named {
+                    key: g.title_key,
+                    subject: g.subject,
+                };
+                rows.push(GroupRow::new(title, action));
+                current = Some((rows.len() - 1, g.start + g.len));
+            }
+            let index = change.kind.action_index();
+            let row = match current {
+                Some((row, _)) => row,
+                None if derived[index] != NONE => derived[index] as usize,
+                None => {
+                    rows.push(GroupRow::new(
+                        GroupTitle::Action(ACTION_KEYS[index]),
+                        ACTION_KEYS[index],
+                    ));
+                    derived[index] = u32::try_from(rows.len() - 1).unwrap_or(NONE);
+                    rows.len() - 1
+                }
+            };
+            add(&mut totals, &mut rows[row], &mut reasons, change);
+        }
+        // Stable: equal counts keep the order they were first seen in.
+        reasons.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
         Self {
-            totals: Totals::default(),
-            groups: Vec::new(),
-            reasons: Vec::new(),
+            totals,
+            groups: rows,
+            reasons,
             required: plan.required_confirmation(),
             made_at,
         }
@@ -98,7 +159,46 @@ impl PreviewModel {
     /// Whole days from the plan's making to `until`, rounded up, at least 1.
     #[must_use]
     pub fn days_left(&self, until: UnixMillis) -> u64 {
-        let _ = until;
-        0
+        until
+            .0
+            .saturating_sub(self.made_at.0)
+            .div_ceil(DAY_MS)
+            .max(1)
     }
+}
+
+/// Adds one change to the totals, its row and the reasons.
+fn add(t: &mut Totals, row: &mut GroupRow, reasons: &mut Vec<(Atom, u64)>, c: &Change<Atom>) {
+    let (_, unique) = c.kind.freed();
+    t.changes += 1;
+    t.unique_bytes = t.unique_bytes.saturating_add(unique);
+    row.changes += 1;
+    row.unique_bytes = row.unique_bytes.saturating_add(unique);
+    if row.action.is_some_and(|a| a != c.kind.action_key()) {
+        row.action = None;
+    }
+    if c.reboot_required {
+        t.restart += 1;
+        row.restart += 1;
+    }
+    match &c.reversibility {
+        Reversibility::Irreversible { reason } => {
+            t.permanent += 1;
+            row.permanent += 1;
+            match reasons.iter_mut().find(|(a, _)| a == reason) {
+                Some((_, n)) => *n += 1,
+                None => reasons.push((*reason, 1)),
+            }
+            return;
+        }
+        Reversibility::ReversibleUntil { until } => {
+            t.expiring += 1;
+            t.earliest = Some(earlier(t.earliest, *until));
+            row.earliest = Some(earlier(row.earliest, *until));
+        }
+        Reversibility::ReversibleVia { .. } => t.via += 1,
+        Reversibility::Reversible => {}
+    }
+    t.undoable += 1;
+    t.undoable_unique = t.undoable_unique.saturating_add(unique);
 }

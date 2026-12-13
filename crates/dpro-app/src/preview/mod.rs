@@ -11,8 +11,9 @@ pub mod rows;
 
 use dpro_core::{
     id::JobId,
+    plan::Confirmation,
     request::OpRequest,
-    review::{Drift, PlanId, RequestId},
+    review::{Approval, Approver, Drift, PlanId, RequestId},
     target::Target,
     units::UnixMillis,
 };
@@ -20,7 +21,7 @@ use dpro_core::{
 pub use self::{
     cli::{CliText, cli_command},
     confirm::ConfirmUi,
-    model::{GroupRow, GroupTitle, PreviewModel, Totals},
+    model::{GroupRow, GroupTitle, INLINE_MAX, PreviewModel, Totals},
     rows::{ActionLabels, PlanRows},
 };
 use crate::{
@@ -181,29 +182,262 @@ impl PreviewVm {
     /// Opens the drawer on `open` and asks for its plan.
     #[must_use]
     pub fn open(open: Open, fx: &mut Vec<PreviewEffect>) -> Self {
-        // Slice 3.3b's measure commit: the flow lands with the code.
-        let _ = fx;
-        Self {
+        let mut vm = Self {
             state: PreviewState::Planning,
             origin: open.origin,
             target: open.target,
+            cli: cli_command(&open.spec, &open.op),
             spec: open.spec,
             request: open.op,
             req: RequestId::next(),
             plan: None,
             model: None,
             tab: PreviewTab::Summary,
-            confirm: ConfirmUi::new(dpro_core::plan::Confirmation::Click),
+            confirm: ConfirmUi::new(Confirmation::Click),
             busy: false,
             hidden: open.hidden,
             queued: None,
-            cli: None,
             rev: Rev::default(),
-        }
+        };
+        vm.ask(fx);
+        vm
     }
 
     pub fn update(&mut self, msg: PreviewMsg, fx: &mut Vec<PreviewEffect>) {
-        let _ = (msg, fx, &self.queued, &self.spec);
+        match msg {
+            PreviewMsg::Open(open) if self.state == PreviewState::Applying => {
+                self.queued = Some(open);
+            }
+            PreviewMsg::Open(open) => self.replace(*open, fx),
+            PreviewMsg::Engine(event) => self.engine(event, fx),
+            PreviewMsg::Built { req, model } => {
+                if req == self.req && self.state == PreviewState::Building {
+                    self.model = Some(*model);
+                    self.state = PreviewState::Ready;
+                    self.rev.bump();
+                }
+            }
+            PreviewMsg::Tab(tab) => {
+                if self.tab != tab {
+                    self.tab = tab;
+                    self.rev.bump();
+                }
+            }
+            PreviewMsg::Apply => self.apply(false, fx),
+            PreviewMsg::HoldDone => self.apply(true, fx),
+            PreviewMsg::Invoked | PreviewMsg::TypeInstead => {
+                let hold = self.confirm.level() == Confirmation::Hold && !self.confirm.typing();
+                if hold && self.reviewing() {
+                    self.confirm.type_instead();
+                    fx.push(PreviewEffect::FocusTyped);
+                    self.rev.bump();
+                }
+            }
+            PreviewMsg::Typed { start, end, insert } => {
+                self.confirm.edit(start, end, &insert);
+                self.rev.bump();
+            }
+            PreviewMsg::Cancel => self.cancel(fx),
+            PreviewMsg::ReviewAgain => {
+                if !matches!(self.state, PreviewState::Planning | PreviewState::Applying) {
+                    self.drop_request(fx);
+                    self.ask(fx);
+                }
+            }
+            PreviewMsg::AppActivated => self.check(fx),
+            PreviewMsg::TargetJobEnded(target) => {
+                if target == self.target {
+                    self.check(fx);
+                }
+            }
+            PreviewMsg::TargetSwitched(target) => {
+                if target != self.target && self.state != PreviewState::Applying {
+                    self.drop_request(fx);
+                    fx.push(PreviewEffect::Close);
+                }
+            }
+            PreviewMsg::Busy { target, busy } => {
+                if target == self.target && self.busy != busy {
+                    self.busy = busy;
+                    self.rev.bump();
+                }
+            }
+            PreviewMsg::CopyCli => {
+                if let Some(cli) = &self.cli {
+                    fx.push(PreviewEffect::CopyText(cli.text.clone()));
+                }
+            }
+        }
+    }
+
+    /// A new request for the current op: back to Planning on the Summary tab.
+    fn ask(&mut self, fx: &mut Vec<PreviewEffect>) {
+        self.req = RequestId::next();
+        self.state = PreviewState::Planning;
+        self.plan = None;
+        self.model = None;
+        self.tab = PreviewTab::Summary;
+        self.confirm = ConfirmUi::new(Confirmation::Click);
+        self.rev.bump();
+        fx.push(PreviewEffect::Engine(EngineCommand::Plan {
+            req: self.req,
+            target: self.target,
+            op: self.request.clone(),
+        }));
+    }
+
+    /// Lets go of the current request: its planning is cancelled, its plan forgotten.
+    fn drop_request(&mut self, fx: &mut Vec<PreviewEffect>) {
+        if self.state == PreviewState::Planning {
+            fx.push(PreviewEffect::Engine(EngineCommand::CancelPlan(self.req)));
+        }
+        if let Some(plan) = self.plan.take() {
+            fx.push(PreviewEffect::Engine(EngineCommand::Discard {
+                target: self.target,
+                plan: plan.id,
+            }));
+        }
+    }
+
+    fn replace(&mut self, open: Open, fx: &mut Vec<PreviewEffect>) {
+        self.drop_request(fx);
+        self.cli = cli_command(&open.spec, &open.op);
+        self.origin = open.origin;
+        self.target = open.target;
+        self.spec = open.spec;
+        self.request = open.op;
+        self.hidden = open.hidden;
+        self.busy = false;
+        self.ask(fx);
+    }
+
+    fn engine(&mut self, event: EngineEvent, fx: &mut Vec<PreviewEffect>) {
+        let ours = |plan: PlanId, vm: &Self| vm.plan.as_ref().is_some_and(|p| p.id == plan);
+        match event {
+            EngineEvent::Planned {
+                req,
+                id,
+                plan,
+                made_at,
+            } if req == self.req && self.state == PreviewState::Planning => {
+                let changes = plan.0.summary().changes;
+                self.confirm = ConfirmUi::new(plan.0.required_confirmation());
+                if changes <= INLINE_MAX {
+                    self.model = Some(PreviewModel::build(&plan.0, made_at));
+                    self.state = if changes == 0 {
+                        PreviewState::Empty
+                    } else {
+                        PreviewState::Ready
+                    };
+                } else {
+                    self.state = PreviewState::Building;
+                    fx.push(PreviewEffect::Build {
+                        req,
+                        plan: plan.clone(),
+                        made_at,
+                    });
+                }
+                self.plan = Some(Reviewed { id, plan, made_at });
+                self.rev.bump();
+            }
+            EngineEvent::PlanFailed { req, error }
+                if req == self.req && self.state == PreviewState::Planning =>
+            {
+                self.state = PreviewState::Failed(PreviewError::Plan(error));
+                self.rev.bump();
+            }
+            EngineEvent::Checked { plan, drift }
+                if ours(plan, self) && self.state == PreviewState::Checking =>
+            {
+                self.state = drift.map_or(PreviewState::Ready, PreviewState::Stale);
+                self.rev.bump();
+            }
+            EngineEvent::Started { plan, .. }
+                if ours(plan, self) && self.state == PreviewState::Applying =>
+            {
+                // The engine dropped the plan; A5's job entry takes over.
+                self.plan = None;
+                fx.push(PreviewEffect::Announce("preview-applying"));
+                match self.queued.take() {
+                    Some(open) => self.replace(*open, fx),
+                    None => fx.push(PreviewEffect::Close),
+                }
+            }
+            EngineEvent::Refused { plan, why }
+                if ours(plan, self) && self.state == PreviewState::Applying =>
+            {
+                self.state = match why {
+                    ApplyRefusal::Cancelled => {
+                        fx.push(PreviewEffect::Announce("preview-not-started"));
+                        PreviewState::Ready
+                    }
+                    ApplyRefusal::Stale(drift) => PreviewState::Stale(drift),
+                    other => PreviewState::Failed(PreviewError::Apply(other)),
+                };
+                self.rev.bump();
+                if let Some(open) = self.queued.take() {
+                    self.replace(*open, fx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Ready, or checking: a hold may complete while the early check is out.
+    fn reviewing(&self) -> bool {
+        matches!(self.state, PreviewState::Ready | PreviewState::Checking)
+    }
+
+    fn apply(&mut self, hold: bool, fx: &mut Vec<PreviewEffect>) {
+        if !self.apply_enabled() {
+            return;
+        }
+        let Some(plan) = &self.plan else { return };
+        let changes = plan.plan.0.summary().changes;
+        let (confirmation, typed) = match (self.confirm.typing(), self.confirm.level(), hold) {
+            (true, _, false) => (Confirmation::TypedCount, Some(changes)),
+            (false, Confirmation::Click, false) => (Confirmation::Click, None),
+            (false, Confirmation::Hold, true) => (Confirmation::Hold, None),
+            _ => return,
+        };
+        fx.push(PreviewEffect::Engine(EngineCommand::Apply {
+            target: self.target,
+            plan: plan.id,
+            approval: Approval {
+                confirmation,
+                typed,
+                by: Approver::User,
+            },
+        }));
+        self.state = PreviewState::Applying;
+        self.rev.bump();
+    }
+
+    fn cancel(&mut self, fx: &mut Vec<PreviewEffect>) {
+        match (&self.state, &self.plan) {
+            (PreviewState::Applying, Some(plan)) => {
+                fx.push(PreviewEffect::Engine(EngineCommand::CancelApply(plan.id)));
+            }
+            (PreviewState::Applying, None) => {}
+            _ => {
+                self.drop_request(fx);
+                fx.push(PreviewEffect::Close);
+            }
+        }
+    }
+
+    fn check(&mut self, fx: &mut Vec<PreviewEffect>) {
+        if self.state != PreviewState::Ready {
+            return;
+        }
+        if let Some(plan) = &self.plan {
+            fx.push(PreviewEffect::Engine(EngineCommand::Check {
+                target: self.target,
+                plan: plan.id,
+            }));
+            self.state = PreviewState::Checking;
+            self.rev.bump();
+        }
     }
 
     #[must_use]
@@ -270,6 +504,12 @@ impl PreviewVm {
     /// Whether Apply (or the hold) can send the approval now.
     #[must_use]
     pub fn apply_enabled(&self) -> bool {
-        false
+        let Some(plan) = &self.plan else {
+            return false;
+        };
+        self.reviewing()
+            && !self.busy
+            && self.model.is_some()
+            && (!self.confirm.typing() || self.confirm.matches(plan.plan.0.summary().changes))
     }
 }
