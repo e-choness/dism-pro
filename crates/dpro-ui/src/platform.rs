@@ -214,6 +214,10 @@ pub trait Model {
     /// resolved from the catalog), after every event; the host queues them with [`Ui::notify`].
     fn notices(&mut self, _f: impl FnMut(Notice<'_>)) {}
 
+    /// The window was activated again (the user came back to it): A6's drawer checks its plan
+    /// early.
+    fn activated(&mut self) {}
+
     /// Text the model asks to put on the clipboard (A6's command box), taken after every event;
     /// [`copied`](Self::copied) says whether it went.
     fn copy_request(&mut self) -> Option<String> {
@@ -720,6 +724,9 @@ impl<P: Model> Host<P> {
     /// successor rule moved it if that went (A4.4).
     fn focused(&mut self, active: bool) {
         self.ui.set_active(active);
+        if active {
+            self.model.activated();
+        }
         if active && let Some(memo) = self.toast_return.take() {
             self.ui.return_focus(&memo);
         }

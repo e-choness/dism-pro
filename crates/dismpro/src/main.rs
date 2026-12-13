@@ -24,8 +24,9 @@ mod args;
 mod engine;
 #[cfg(windows)]
 mod preview;
+mod servicing;
 // The synthetic plans the benches and dpro-app's tests share, for the drawer's text tests.
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "../../dpro-app/benches/fixtures/plans.rs"]
 mod plans;
 #[cfg(windows)]

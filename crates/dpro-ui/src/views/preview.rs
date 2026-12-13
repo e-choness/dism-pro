@@ -423,7 +423,7 @@ fn summary(text: &PreviewText, cx: &mut Cx<'_, Msg>) {
 }
 
 /// A button's least height, as the footer's.
-fn button() -> Style {
+pub(crate) fn button() -> Style {
     Style {
         min: crate::Size {
             w: 0.0,

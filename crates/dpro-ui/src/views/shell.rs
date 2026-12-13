@@ -73,6 +73,8 @@ pub const GLASS: Key = Key::name("glass");
 pub const PALETTE: Key = Key::name("palette");
 /// Activity's history, a table.
 pub const HISTORY: Key = Key::name("history");
+/// Activity's Undo… for the current row (A6.5).
+pub const HISTORY_UNDO: Key = Key::name("history-undo");
 /// Choose a folder…'s in-app picker, a sheet in place of the rail and the page.
 pub const PICKER: Key = Key::name("picker");
 /// The picker's columns: Name, and Date modified (which a narrow window may hide).
@@ -197,6 +199,8 @@ pub struct ActivityText {
     pub columns: [String; 2],
     /// Per row: the op's title, `shell-history-meta`, and the state's word.
     pub rows: Vec<[String; 3]>,
+    /// `shell-history-undo`: opens the drawer on the current job's undo.
+    pub undo: String,
 }
 
 /// The interrupted job's toast: formatted while it shows.
@@ -958,6 +962,13 @@ fn activity(app: &App, text: &ActivityText, cx: &mut Cx<'_, Msg>) {
         (&text.empty, secondary)
     } else {
         history_table(app, text, cx);
+        if app.undoable().is_some() {
+            cx.add(
+                Element::button(HISTORY_UNDO, &text.undo, Msg::UndoCurrent)
+                    .style(super::preview::button())
+                    .look(Look::SECONDARY),
+            );
+        }
         return;
     };
     cx.add(

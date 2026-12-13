@@ -11,6 +11,7 @@
 //! wait 50 ms at a time and retry, so a last event is never stranded.
 
 use std::{
+    cell::Cell,
     panic::{self, AssertUnwindSafe},
     path::PathBuf,
     sync::{
@@ -24,19 +25,39 @@ use std::{
 use dpro_app::{
     display::display_text,
     engine::{
-        EngineCommand, EngineEvent, Facts, HISTORY_PAGE, HistoryRow, JobState, Outbox, TargetKey,
-        TargetRow,
+        ApplyRefusal, EngineCommand, EngineEvent, Facts, HISTORY_PAGE, HistoryRow, JobState,
+        Outbox, PlanError, SharedPlan, TargetKey, TargetRow,
     },
 };
-use dpro_core::target::Target;
+use dpro_core::{
+    cancel::CancelToken,
+    id::JobId,
+    request::OpRequest,
+    review::{Approval, Drift, PlanId, RequestId},
+    target::Target,
+};
 use dpro_engine::{
+    facade::Refusal,
     identity,
     journal::{self, JobStatus, JournalEntry},
+    paths,
     target_spec::TargetSpec,
 };
 
+use crate::servicing::{Host, Servicing, Unavailable, ended, plan_error, refusal, serve};
+
 /// The command queue's length (A5.5).
 pub(crate) const COMMANDS: usize = 64;
+/// The plans and applies whose cancel tokens are kept.
+const CANCELS: usize = 16;
+
+/// What a kept cancel token stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cancel {
+    Plan(RequestId),
+    Apply(PlanId),
+}
+
 /// How often a failed wake is retried while events wait.
 pub(crate) const RETRY: Duration = Duration::from_millis(50);
 /// How long [`Bridge::shutdown`] waits for the thread.
@@ -55,6 +76,14 @@ pub(crate) trait Engine: Send + 'static {
     fn resolve(&mut self, spec: &TargetSpec) -> Option<Target>;
     /// The target's journal, oldest first; `None` when its folder can't be read.
     fn history(&mut self, target: &Target) -> Option<Vec<JournalEntry>>;
+    /// The facade's thread (A6.5), started with the bridge. By default, one whose targets all
+    /// read as gone.
+    ///
+    /// # Errors
+    /// The thread couldn't be spawned.
+    fn servicing(&self) -> std::io::Result<Servicing> {
+        Servicing::start(|rx| serve(&mut Unavailable, &rx))
+    }
 }
 
 /// Why a command wasn't sent.
@@ -86,11 +115,12 @@ impl Bridge {
     ) -> std::io::Result<Self> {
         let (commands, rx) = mpsc::sync_channel(COMMANDS);
         let outbox = Arc::new(Outbox::default());
+        let servicing = engine.servicing()?;
         let thread = {
             let outbox = Arc::clone(&outbox);
             thread::Builder::new()
                 .name("bridge".into())
-                .spawn(move || run(engine, &rx, &outbox, requested))?
+                .spawn(move || run(engine, servicing, &rx, &outbox, requested))?
         };
         Ok(Self {
             commands,
@@ -144,12 +174,16 @@ impl Drop for Bridge {
 /// [`EngineEvent::Stopped`].
 fn run(
     engine: impl Engine,
+    servicing: Servicing,
     rx: &Receiver<EngineCommand>,
-    outbox: &Outbox,
+    outbox: &Arc<Outbox>,
     requested: Option<(TargetSpec, String)>,
 ) {
     let mut state = State {
         engine,
+        servicing,
+        shared: Arc::clone(outbox),
+        cancels: Vec::new(),
         known: Vec::new(),
         next: 0,
         added: Vec::new(),
@@ -195,6 +229,12 @@ struct Known {
 
 struct State<E> {
     engine: E,
+    /// The facade's thread: plans, checks and applies run there.
+    servicing: Servicing,
+    /// The outbox, for the facade's thread to answer into.
+    shared: Arc<Outbox>,
+    /// The tokens of the plans and applies in flight, newest last; at most [`CANCELS`].
+    cancels: Vec<(Cancel, CancelToken)>,
     /// Every target listed so far, by key; keys are never reused.
     known: Vec<Known>,
     next: u16,
@@ -226,15 +266,150 @@ impl<E: Engine> State<E> {
                 let rows = self.engine.history(&target).map(|e| history_rows(&e));
                 outbox.push(EngineEvent::History { target: key, rows });
             }
-            // 3.3d wires the facade on the target's actor.
-            EngineCommand::Shutdown
-            | EngineCommand::Plan { .. }
-            | EngineCommand::CancelPlan(_)
-            | EngineCommand::Check { .. }
-            | EngineCommand::Apply { .. }
-            | EngineCommand::CancelApply(_)
-            | EngineCommand::Discard { .. } => {}
+            EngineCommand::Plan { req, target, op } => self.plan(req, target, op),
+            EngineCommand::CancelPlan(req) => self.cancel(Cancel::Plan(req)),
+            EngineCommand::Check { target, plan } => self.check(target, plan),
+            EngineCommand::Apply {
+                target,
+                plan,
+                approval,
+            } => self.apply(target, plan, approval),
+            EngineCommand::CancelApply(plan) => self.cancel(Cancel::Apply(plan)),
+            EngineCommand::Discard { target, plan } => {
+                if let Some(t) = self.target(target) {
+                    self.servicing
+                        .submit(Box::new(move |h: &mut dyn Host| h.discard(&t, plan)));
+                }
+            }
+            EngineCommand::Shutdown => {}
         }
+    }
+
+    fn target(&self, key: TargetKey) -> Option<Target> {
+        self.known
+            .iter()
+            .find(|k| k.key == key)
+            .map(|k| k.target.clone())
+    }
+
+    /// A token for `what`, kept until [`CANCELS`] newer ones came.
+    fn token(&mut self, what: Cancel) -> CancelToken {
+        let token = CancelToken::new();
+        if self.cancels.len() == CANCELS {
+            self.cancels.remove(0);
+        }
+        self.cancels.push((what, token.clone()));
+        token
+    }
+
+    fn cancel(&mut self, what: Cancel) {
+        if let Some((_, token)) = self.cancels.iter().find(|(w, _)| *w == what) {
+            token.cancel();
+        }
+    }
+
+    /// Plans on the facade's thread, which answers `Planned` or `PlanFailed`; nothing once the
+    /// drawer cancelled it.
+    fn plan(&mut self, req: RequestId, key: TargetKey, op: OpRequest) {
+        let outbox = Arc::clone(&self.shared);
+        let Some(target) = self.target(key) else {
+            outbox.push(EngineEvent::PlanFailed {
+                req,
+                error: PlanError::TargetGone,
+            });
+            return;
+        };
+        let cancel = self.token(Cancel::Plan(req));
+        let sent = self.servicing.submit(Box::new(move |h: &mut dyn Host| {
+            let event = match h.plan(&target, op, &cancel) {
+                Ok((id, plan)) => Some(EngineEvent::Planned {
+                    req,
+                    id,
+                    plan: SharedPlan(plan),
+                    made_at: paths::now(),
+                }),
+                Err(failure) => {
+                    plan_error(failure).map(|error| EngineEvent::PlanFailed { req, error })
+                }
+            };
+            if let Some(event) = event {
+                outbox.push(event);
+            }
+        }));
+        if !sent {
+            self.shared.push(EngineEvent::Stopped);
+        }
+    }
+
+    /// The early check, answered as `Checked`: a plan the engine forgot reads as current, and
+    /// the apply says so.
+    fn check(&mut self, key: TargetKey, plan: PlanId) {
+        let outbox = Arc::clone(&self.shared);
+        let Some(target) = self.target(key) else {
+            outbox.push(EngineEvent::Checked {
+                plan,
+                drift: Some(Drift::TargetGone),
+            });
+            return;
+        };
+        self.servicing.submit(Box::new(move |h: &mut dyn Host| {
+            let drift = match h.check(&target, plan) {
+                Err(Refusal::Stale(drift)) => Some(drift),
+                Err(Refusal::TargetGone) => Some(Drift::TargetGone),
+                _ => None,
+            };
+            outbox.push(EngineEvent::Checked { plan, drift });
+        }));
+    }
+
+    /// Applies on the facade's thread: `Started` once the journal's `Begin` is durable, the
+    /// job's progress, then `JobEnded`; or `Refused`.
+    fn apply(&mut self, key: TargetKey, plan: PlanId, approval: Approval) {
+        let outbox = Arc::clone(&self.shared);
+        let Some(target) = self.target(key) else {
+            outbox.push(EngineEvent::Refused {
+                plan,
+                why: ApplyRefusal::TargetGone,
+            });
+            return;
+        };
+        let cancel = self.token(Cancel::Apply(plan));
+        self.servicing.submit(Box::new(move |h: &mut dyn Host| {
+            // The job's id, once `started` has it, for its progress.
+            let job = Cell::new(None);
+            let mut started = |id: JobId| {
+                job.set(Some(id));
+                outbox.push(EngineEvent::Started { plan, job: id });
+            };
+            let mut progress = |done: u32, total: u32| {
+                if let Some(id) = job.get() {
+                    outbox.push(EngineEvent::Progress {
+                        job: id,
+                        done,
+                        total,
+                    });
+                }
+            };
+            let result = h.apply(
+                &target,
+                plan,
+                approval,
+                &cancel,
+                &mut started,
+                &mut progress,
+            );
+            match result {
+                Ok(s) => outbox.push(EngineEvent::JobEnded {
+                    target: key,
+                    job: s.job,
+                    state: ended(&s),
+                }),
+                Err(r) => outbox.push(EngineEvent::Refused {
+                    plan,
+                    why: refusal(&r),
+                }),
+            }
+        }));
     }
 
     /// Resolves a spec the user gave; the next listing reports its target as requested.
@@ -388,7 +563,7 @@ pub(crate) struct WindowsEngine;
 
 /// The spec that opens `target` again.
 #[cfg(windows)]
-fn spec_of(target: &Target) -> TargetSpec {
+pub(crate) fn spec_of(target: &Target) -> TargetSpec {
     match target {
         Target::Online { .. } => TargetSpec::Online,
         Target::OfflineInstall { root, .. } => TargetSpec::Root(root.clone()),
@@ -398,6 +573,11 @@ fn spec_of(target: &Target) -> TargetSpec {
 
 #[cfg(windows)]
 impl Engine for WindowsEngine {
+    /// DISM's facade thread: the API and a session per target, on one thread (A6.5).
+    fn servicing(&self) -> std::io::Result<Servicing> {
+        Servicing::start(|rx| crate::servicing::dism::run(&rx))
+    }
+
     fn discover(&mut self) -> Vec<Target> {
         dpro_engine::discover::discover(&dpro_engine::discover::WindowsSystem)
     }
@@ -770,5 +950,350 @@ mod tests {
         assert_eq!(events(&bridge, 1), [EngineEvent::Stopped]);
         assert!(bridge.shutdown());
         assert!(bridge.send(EngineCommand::Discover).is_err());
+    }
+
+    /// A facade's host that plans 3 reversible changes, applies with two progress steps, and
+    /// reads as drifted when `stale`. `Purge` fails as offline-only.
+    struct FakeHost {
+        stale: bool,
+        plans: Vec<PlanId>,
+    }
+
+    impl Host for FakeHost {
+        fn plan(
+            &mut self,
+            _: &Target,
+            op: OpRequest,
+            cancel: &CancelToken,
+        ) -> Result<(PlanId, Arc<dpro_core::plan::Plan>), dpro_engine::facade::PlanFailure>
+        {
+            use dpro_engine::facade::PlanFailure;
+            if cancel.is_cancelled() {
+                return Err(PlanFailure::Cancelled);
+            }
+            if matches!(op, OpRequest::Purge) {
+                return Err(PlanFailure::OfflineOnly);
+            }
+            if matches!(op, OpRequest::Features { .. }) {
+                // A slow plan: it waits for its token, 5 s at most.
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !cancel.is_cancelled() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                return Err(PlanFailure::Cancelled);
+            }
+            let id = PlanId::next();
+            self.plans.push(id);
+            Ok((id, Arc::new(crate::plans::reversible(3))))
+        }
+
+        fn check(&mut self, _: &Target, id: PlanId) -> Result<(), Refusal> {
+            if !self.plans.contains(&id) {
+                Err(Refusal::UnknownPlan)
+            } else if self.stale {
+                Err(Refusal::Stale(Drift::OtherJob))
+            } else {
+                Ok(())
+            }
+        }
+
+        fn apply(
+            &mut self,
+            _: &Target,
+            id: PlanId,
+            _: Approval,
+            _: &CancelToken,
+            started: &mut dyn FnMut(JobId),
+            progress: &mut dyn FnMut(u32, u32),
+        ) -> Result<dpro_engine::facade::Started, Refusal> {
+            use dpro_engine::job::JobSummary;
+            if !self.plans.contains(&id) {
+                return Err(Refusal::UnknownPlan);
+            }
+            self.plans.retain(|p| *p != id);
+            started(job(9));
+            progress(1, 2);
+            progress(2, 2);
+            Ok(dpro_engine::facade::Started {
+                job: job(9),
+                result: Ok(JobSummary {
+                    status: JobStatus::Completed,
+                    applied: 2,
+                    failed: 0,
+                    reboot_required: false,
+                    syncs: 1,
+                }),
+            })
+        }
+
+        fn discard(&mut self, _: &Target, id: PlanId) {
+            self.plans.retain(|p| *p != id);
+        }
+    }
+
+    /// [`Fake`] with [`FakeHost`] as its facade's thread.
+    struct WithHost {
+        fake: Fake,
+        stale: bool,
+    }
+
+    impl Engine for WithHost {
+        fn discover(&mut self) -> Vec<Target> {
+            self.fake.discover()
+        }
+        fn facts(&mut self, target: &Target) -> Option<identity::Facts> {
+            self.fake.facts(target)
+        }
+        fn resolve(&mut self, spec: &TargetSpec) -> Option<Target> {
+            self.fake.resolve(spec)
+        }
+        fn history(&mut self, target: &Target) -> Option<Vec<JournalEntry>> {
+            self.fake.history(target)
+        }
+        fn servicing(&self) -> std::io::Result<Servicing> {
+            let stale = self.stale;
+            Servicing::start(move |rx| {
+                serve(
+                    &mut FakeHost {
+                        stale,
+                        plans: Vec::new(),
+                    },
+                    &rx,
+                );
+            })
+        }
+    }
+
+    /// Drains until an event `want` matches came, for a few seconds at most; the events up to
+    /// it.
+    fn until(bridge: &Bridge, want: impl Fn(&EngineEvent) -> bool) -> Vec<EngineEvent> {
+        let mut out = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !out.iter().any(&want) {
+            assert!(Instant::now() < deadline, "no such event in {out:?}");
+            bridge.outbox.drain(&mut out);
+            thread::sleep(Duration::from_millis(1));
+        }
+        out
+    }
+
+    /// A bridge over [`WithHost`] that has listed its targets: the online one's key.
+    fn listed(stale: bool) -> (Bridge, TargetKey) {
+        let bridge = Bridge::start(
+            WithHost {
+                fake: fake(),
+                stale,
+            },
+            None,
+        )
+        .unwrap();
+        bridge.send(EngineCommand::Discover).unwrap();
+        let got = until(&bridge, |e| matches!(e, EngineEvent::Targets { .. }));
+        let Some(EngineEvent::Targets { rows, .. }) = got.last() else {
+            panic!("{got:?}");
+        };
+        (bridge, rows[0].key)
+    }
+
+    fn approval() -> Approval {
+        Approval {
+            confirmation: dpro_core::plan::Confirmation::Click,
+            typed: None,
+            by: dpro_core::review::Approver::User,
+        }
+    }
+
+    #[test]
+    fn a_plan_is_checked_applied_with_its_progress_and_its_job_ends() {
+        let (mut bridge, key) = listed(false);
+        let req = RequestId::next();
+        bridge
+            .send(EngineCommand::Plan {
+                req,
+                target: key,
+                op: OpRequest::Undo { job: job(1) },
+            })
+            .unwrap();
+        let got = until(&bridge, |e| matches!(e, EngineEvent::Planned { .. }));
+        let Some(&EngineEvent::Planned {
+            req: answered,
+            id,
+            ref plan,
+            ..
+        }) = got.last()
+        else {
+            panic!("{got:?}");
+        };
+        assert_eq!((answered, plan.0.changes().len()), (req, 3));
+
+        bridge
+            .send(EngineCommand::Check {
+                target: key,
+                plan: id,
+            })
+            .unwrap();
+        let got = until(&bridge, |e| matches!(e, EngineEvent::Checked { .. }));
+        assert_eq!(
+            got.last(),
+            Some(&EngineEvent::Checked {
+                plan: id,
+                drift: None
+            })
+        );
+
+        bridge
+            .send(EngineCommand::Apply {
+                target: key,
+                plan: id,
+                approval: approval(),
+            })
+            .unwrap();
+        let got = until(&bridge, |e| matches!(e, EngineEvent::JobEnded { .. }));
+        assert!(
+            got.contains(&EngineEvent::Started {
+                plan: id,
+                job: job(9)
+            }),
+            "{got:?}"
+        );
+        assert!(
+            got.iter().any(
+                |e| matches!(e, EngineEvent::Progress { job: j, done: 2, total: 2 } if *j == job(9))
+            ),
+            "{got:?}"
+        );
+        // Progress drains after the queued events: its slot holds the latest only.
+        assert!(
+            got.contains(&EngineEvent::JobEnded {
+                target: key,
+                job: job(9),
+                state: JobState::Completed
+            }),
+            "{got:?}"
+        );
+
+        // Applied, the plan is gone: a second apply is refused before anything starts.
+        bridge
+            .send(EngineCommand::Apply {
+                target: key,
+                plan: id,
+                approval: approval(),
+            })
+            .unwrap();
+        let got = until(&bridge, |e| matches!(e, EngineEvent::Refused { .. }));
+        assert_eq!(
+            got.last(),
+            Some(&EngineEvent::Refused {
+                plan: id,
+                why: ApplyRefusal::UnknownPlan
+            })
+        );
+        assert!(bridge.shutdown());
+    }
+
+    #[test]
+    fn a_stale_target_a_failed_plan_and_an_unknown_target_say_why() {
+        let (mut bridge, key) = listed(true);
+        bridge
+            .send(EngineCommand::Plan {
+                req: RequestId::next(),
+                target: key,
+                op: OpRequest::Undo { job: job(1) },
+            })
+            .unwrap();
+        let got = until(&bridge, |e| matches!(e, EngineEvent::Planned { .. }));
+        let Some(&EngineEvent::Planned { id, .. }) = got.last() else {
+            panic!("{got:?}");
+        };
+        bridge
+            .send(EngineCommand::Check {
+                target: key,
+                plan: id,
+            })
+            .unwrap();
+        let got = until(&bridge, |e| matches!(e, EngineEvent::Checked { .. }));
+        assert_eq!(
+            got.last(),
+            Some(&EngineEvent::Checked {
+                plan: id,
+                drift: Some(Drift::OtherJob)
+            })
+        );
+
+        let req = RequestId::next();
+        bridge
+            .send(EngineCommand::Plan {
+                req,
+                target: key,
+                op: OpRequest::Purge,
+            })
+            .unwrap();
+        let got = until(&bridge, |e| matches!(e, EngineEvent::PlanFailed { .. }));
+        assert_eq!(
+            got.last(),
+            Some(&EngineEvent::PlanFailed {
+                req,
+                error: PlanError::OfflineOnly
+            })
+        );
+
+        let req = RequestId::next();
+        bridge
+            .send(EngineCommand::Plan {
+                req,
+                target: TargetKey(999),
+                op: OpRequest::Purge,
+            })
+            .unwrap();
+        let got = until(&bridge, |e| matches!(e, EngineEvent::PlanFailed { .. }));
+        assert_eq!(
+            got.last(),
+            Some(&EngineEvent::PlanFailed {
+                req,
+                error: PlanError::TargetGone
+            })
+        );
+        assert!(bridge.shutdown());
+    }
+
+    #[test]
+    fn a_cancelled_plan_stops_and_answers_nothing() {
+        let (mut bridge, key) = listed(false);
+        let slow = RequestId::next();
+        bridge
+            .send(EngineCommand::Plan {
+                req: slow,
+                target: key,
+                op: OpRequest::Features {
+                    names: vec!["x".into()],
+                    enable: true,
+                },
+            })
+            .unwrap();
+        bridge.send(EngineCommand::CancelPlan(slow)).unwrap();
+        // The facade's thread runs in order: this plan answers once the slow one stopped.
+        let req = RequestId::next();
+        bridge
+            .send(EngineCommand::Plan {
+                req,
+                target: key,
+                op: OpRequest::Undo { job: job(1) },
+            })
+            .unwrap();
+        let started = Instant::now();
+        let got = until(&bridge, |e| matches!(e, EngineEvent::Planned { .. }));
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "the token stopped it"
+        );
+        assert!(
+            got.iter().all(|e| !matches!(
+                e,
+                EngineEvent::Planned { req: r, .. } | EngineEvent::PlanFailed { req: r, .. }
+                    if *r == slow
+            )),
+            "{got:?}"
+        );
+        assert!(bridge.shutdown());
     }
 }

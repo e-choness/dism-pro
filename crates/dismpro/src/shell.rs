@@ -359,12 +359,19 @@ impl Shell {
         if let Some(op) = preview::op_title(m, vm) {
             self.preview_op = op;
         }
+        // The job running on the drawer's target, by its title.
+        let busy_job = self
+            .app
+            .running
+            .iter()
+            .find(|r| r.target == vm.target())
+            .map(|r| m.text(&r.title_key))
+            .unwrap_or_default();
         let cx = preview::Context {
             target: &target,
             offline,
             undo_op: undo_op.as_deref(),
-            // 3.3d part 2 names the job running on the target.
-            busy_job: "",
+            busy_job: &busy_job,
         };
         preview::text(m, vm, cx, &mut self.text.preview);
     }
@@ -546,6 +553,7 @@ fn activity_text(m: &Messages, a: &mut ActivityText) {
     a.history = m.text("shell-history-title");
     a.empty = m.text("shell-history-empty");
     a.unreadable = m.text("shell-history-unreadable");
+    a.undo = m.text("shell-history-undo");
     a.columns = [
         m.text("shell-history-col-job"),
         m.text("shell-history-col-state"),
@@ -678,6 +686,10 @@ impl Model for Shell {
                 activity: Activity::Review,
             });
         }
+    }
+
+    fn activated(&mut self) {
+        self.update(Msg::Activated);
     }
 
     fn focus_request(&mut self) -> Option<Key> {

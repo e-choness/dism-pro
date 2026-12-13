@@ -53,6 +53,7 @@ shell-history-col-state = State
 # $when (String) - when the job started, as fmt-utc writes it; $changes (Number) - changes it applied
 shell-history-meta = { $when } · changes applied: { $changes }
 shell-history-undone = Undone
+shell-history-undo = Undo…
 shell-history-empty = Nothing has been changed on this target yet.
 shell-history-unreadable = This target's journal can't be read. DISM Pro needs to run as an administrator to read it.
 # $job (String) - the job's title, as Activity lists it

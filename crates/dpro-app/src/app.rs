@@ -6,7 +6,7 @@
 //! the switcher; 5c the preferences' messages, the commands (`command`) and the palette. Activity
 //! and the drawer join in 5d and 3.3.
 
-use dpro_core::id::JobId;
+use dpro_core::{id::JobId, request::OpRequest};
 
 use crate::{
     Rev,
@@ -15,7 +15,7 @@ use crate::{
     palette::PaletteVm,
     picker::ListRequest,
     prefs::{Glass, ThemePref, UiState},
-    preview::{PreviewEffect, PreviewMsg, PreviewVm},
+    preview::{Open, PreviewEffect, PreviewMsg, PreviewOrigin, PreviewVm},
     sheet::{PickerMsg, PickerSheet, SheetStep},
     targets::{PillState, TargetsVm},
 };
@@ -96,6 +96,10 @@ pub enum Msg {
     ToastDismiss,
     /// The Preview drawer (TD-0009 A6): opening it, and what it hears.
     Preview(PreviewMsg),
+    /// The window was activated again: the drawer checks its plan early (A6.5).
+    Activated,
+    /// Activity's Undo…: the drawer opens on the undo of the current history row's job.
+    UndoCurrent,
 }
 
 /// The palette's messages.
@@ -199,6 +203,15 @@ impl History {
     }
 }
 
+/// A job the drawer started that hasn't ended: its target is busy (A6.5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Running {
+    pub target: TargetKey,
+    pub job: JobId,
+    /// Its op's title (`op-*`), for the busy message.
+    pub title_key: Box<str>,
+}
+
 /// The shell's state.
 #[derive(Debug)]
 #[allow(
@@ -229,6 +242,8 @@ pub struct App {
     /// The Preview drawer, while it's open (TD-0009 A6). Boxed: it's rarely open, and the app
     /// stays small to move.
     pub preview: Option<Box<PreviewVm>>,
+    /// The jobs the drawer started that haven't ended, by target: those targets are busy.
+    pub running: Vec<Running>,
     /// The toast told of an interrupted job this session: it says so once.
     toasted: bool,
     pub rev: Rev,
@@ -253,6 +268,7 @@ impl App {
             history: History::default(),
             toast: None,
             preview: None,
+            running: Vec::new(),
             toasted: false,
             rev: Rev::default(),
         }
@@ -316,6 +332,8 @@ impl App {
             Msg::Palette(msg) => self.palette(msg, fx),
             Msg::Ignored => {}
             Msg::Preview(msg) => self.preview(msg, fx),
+            Msg::Activated => self.preview(PreviewMsg::AppActivated, fx),
+            Msg::UndoCurrent => self.undo_current(fx),
             Msg::ToastView => {
                 self.toast = None;
                 self.update(Msg::Navigate(Route::Activity), fx);
@@ -490,7 +508,12 @@ impl App {
         let mut out = Vec::new();
         match (&mut self.preview, msg) {
             (None, PreviewMsg::Open(open)) => {
-                self.preview = Some(Box::new(PreviewVm::open(*open, &mut out)));
+                let mut vm = PreviewVm::open(*open, &mut out);
+                let target = vm.target();
+                if self.running.iter().any(|r| r.target == target) {
+                    vm.update(PreviewMsg::Busy { target, busy: true }, &mut out);
+                }
+                self.preview = Some(Box::new(vm));
             }
             (None, _) => return,
             (Some(vm), msg) => vm.update(msg, &mut out),
@@ -505,6 +528,16 @@ impl App {
         let Some(vm) = &mut self.preview else {
             return;
         };
+        if let EngineEvent::Started { job, .. } = event {
+            self.running.push(Running {
+                target: vm.target(),
+                job,
+                title_key: vm
+                    .plan()
+                    .map(|p| p.plan.0.op.title_key.as_str().into())
+                    .unwrap_or_default(),
+            });
+        }
         let mut out = Vec::new();
         vm.engine(event, &mut out);
         self.preview_effects(out, fx);
@@ -523,6 +556,45 @@ impl App {
         self.rev.bump();
     }
 
+    /// The current history row's job, when Activity offers to undo it: the active target's, and
+    /// not undone yet. Whether it has anything to undo is the engine's answer.
+    #[must_use]
+    pub fn undoable(&self) -> Option<JobId> {
+        let row = self.history.rows.get(self.history.current? as usize)?;
+        (self.history.target.is_some()
+            && self.history.target == self.targets.active
+            && row.undone_by.is_none())
+        .then_some(row.job)
+    }
+
+    /// Activity's Undo…: the drawer opens on the undo of the current row's job.
+    fn undo_current(&mut self, fx: &mut Vec<Effect>) {
+        let (Some(job), Some(active)) = (self.undoable(), self.targets.active_row()) else {
+            return;
+        };
+        let target = active.key;
+        let open = Open {
+            origin: PreviewOrigin::Undo { job },
+            target,
+            spec: active.target.clone(),
+            op: OpRequest::Undo { job },
+            hidden: 0,
+        };
+        self.preview(PreviewMsg::Open(Box::new(open)), fx);
+    }
+
+    /// A job the drawer started ended: its target is busy no more unless another runs there, the
+    /// drawer checks its plan again, and the active target's history is read again.
+    fn job_ended(&mut self, target: TargetKey, job: JobId, fx: &mut Vec<Effect>) {
+        self.running.retain(|r| r.job != job);
+        let busy = self.running.iter().any(|r| r.target == target);
+        self.preview(PreviewMsg::Busy { target, busy }, fx);
+        self.preview(PreviewMsg::TargetJobEnded(target), fx);
+        if self.targets.active == Some(target) {
+            self.command(EngineCommand::Activate(target), fx);
+        }
+    }
+
     fn command(&self, command: EngineCommand, fx: &mut Vec<Effect>) {
         if !self.stopped {
             fx.push(Effect::Engine(command));
@@ -537,6 +609,7 @@ impl App {
                 self.set_switcher(false);
                 if let Some(key) = self.targets.pick(key) {
                     self.command(EngineCommand::Activate(key), fx);
+                    self.preview(PreviewMsg::TargetSwitched(key), fx);
                     self.rev.bump();
                 }
             }
@@ -571,6 +644,7 @@ impl App {
             | EngineEvent::Checked { .. }
             | EngineEvent::Started { .. }
             | EngineEvent::Refused { .. }) => self.plan_event(event, fx),
+            EngineEvent::JobEnded { target, job, .. } => self.job_ended(target, job, fx),
             EngineEvent::Stopped => self.stopped = true,
         }
         self.rev.bump();

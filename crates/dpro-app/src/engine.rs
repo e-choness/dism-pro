@@ -148,6 +148,13 @@ pub enum EngineEvent {
     Started { plan: PlanId, job: JobId },
     /// The apply didn't start; nothing was changed.
     Refused { plan: PlanId, why: ApplyRefusal },
+    /// A job the drawer started on `target` ended, as its journal says: the target isn't busy
+    /// any more, and its history has the job.
+    JobEnded {
+        target: TargetKey,
+        job: JobId,
+        state: JobState,
+    },
     /// The bridge caught a panic: commands are refused from now on.
     Stopped,
 }

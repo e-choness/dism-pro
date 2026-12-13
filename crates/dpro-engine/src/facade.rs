@@ -30,7 +30,7 @@ use dpro_core::{
 
 use crate::{
     basis::{Basis, Drift},
-    job::{self, Backend, JobSummary, MonotonicClock, RunConfig},
+    job::{self, Backend, JobSummary, MonotonicClock, NoProgress, ProgressSink, RunConfig},
     journal::{Begin, JournalError, JournalWriter},
     ops::PlanError,
     paths,
@@ -226,6 +226,22 @@ impl<T: FacadeTarget> Facade<T> {
         cancel: &CancelToken,
         started: impl FnOnce(JobId),
     ) -> Result<Started, Refusal> {
+        self.apply_with_progress(id, approval, cancel, started, &mut NoProgress)
+    }
+
+    /// [`apply`](Self::apply), telling `progress` after each change's outcome how many have one
+    /// (the GUI's job cards, TD-0009 A5.7).
+    ///
+    /// # Errors
+    /// As [`apply`](Self::apply).
+    pub fn apply_with_progress(
+        &mut self,
+        id: PlanId,
+        approval: Approval,
+        cancel: &CancelToken,
+        started: impl FnOnce(JobId),
+        progress: &mut impl ProgressSink,
+    ) -> Result<Started, Refusal> {
         // 1–4: everything that can refuse without touching the disk.
         let at = self
             .plans
@@ -268,13 +284,14 @@ impl<T: FacadeTarget> Facade<T> {
         self.plans.remove(at);
         started(job);
         let mut backend = self.target.backend(job);
-        let result = job::run(
+        let result = job::run_with_progress(
             &doc.changes,
             &mut backend,
             writer,
             cancel,
             &MonotonicClock::new(),
             RunConfig::default(),
+            progress,
         )
         .map(|(summary, _)| summary);
         Ok(Started { job, result })
