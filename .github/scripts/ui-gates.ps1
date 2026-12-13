@@ -119,6 +119,12 @@ raw-API baseline, measured in this job, so it holds on whatever machine the runn
       first change; Esc closes it and focus goes back to "Review changes". Those are gates. A
       second run under --ui-probe idle counts the slide's frame timers: 12 with animations on
       (U16), none off; advisory, as the runner's timing is.
+  Preview drawer (TD-0009 A6.9, roadmap 3.3 slice 3.3c): the preview probe (examples/preview.rs)
+      over a fake engine that records each approval. At 100,000 changes, All changes' DataGrid
+      says 100,000 rows (GridPattern) and GetItem returns its last row, which isn't built; the
+      typed field enables Apply only on the count, and Invoke records it and closes the drawer.
+      At 50, Invoke on the hold asks for the count instead; Enter held 0.5 s records nothing,
+      held on it records the hold, not before 1,500 ms. Gates; the times are advisory.
   Composites: picker dialog (TD-0009 A3.5 (12), slice 6e): the file dialog probe
       (crates/dpro-win/examples/file_dialog_t3.rs), choosing a folder, then a file. The system
       dialog, found through UIA by its title, is owned by the probe's window and disables it; the
@@ -2096,6 +2102,135 @@ try {
 foreach ($k in $checks.Keys) { $lines += '{0,-50} {1}' -f $k, (Format-Verdict $checks[$k]) }
 $ok = $checks.Count -gt 0 -and -not ($checks.Values -contains $false)
 Publish 'Composites: drawer' $lines $ok
+if (-not $ok) { $failed++ }
+
+# Preview drawer (TD-0009 A6.9, roadmap 3.3 slice 3.3c) ----------------------------------------------
+# G1's Preview drawer check, on the preview probe (crates/dpro-ui/examples/preview.rs,
+# fixtures/preview.rs): the drawer over a fake engine that appends each approval it gets to a file.
+# At 100,000 changes (the typed count): Enter on "Review changes" opens the Group "Review changes";
+# Select on the TabItem "All changes (100000)" shows a DataGrid whose GridPattern says 100,000
+# rows, and GetItem(99999, 1) returns the last row's Object cell, which isn't built; the typed
+# field (an Edit) set to "99999" leaves "Apply 100000 changes" disabled, "100,000" enables it, and
+# Invoke on it records "TypedCount 100000" and closes the drawer, focus back on "Review changes".
+# At 50 changes (a hold): Invoke on "Hold to apply" shows an Edit and records nothing; Esc closes
+# the drawer and focus goes back to the opener; reopened, Enter held 0.5 s on the hold records
+# nothing, and held on records "Hold", not before 1,500 ms. All are gates; the open's and the
+# hand-off's times are advisory (U3, U32).
+$previewExe = Join-Path $Bin 'preview.exe'
+# Starts the preview probe on a plan of `$Changes` changes, its approvals going to `$Record`;
+# returns the process and its window.
+function Start-PreviewProbe([int] $Changes, [string] $Record) {
+    Remove-Item $Record -ErrorAction SilentlyContinue
+    $proc = Start-Process -FilePath $previewExe -ArgumentList @('--size', $Size, '--plan', $Changes, '--approvals', $Record) -PassThru
+    $null = $proc.Handle
+    $shown = Wait-Until {
+        $script:previewHwnd = [UiaGateWin32]::FindWindowW('dismpro.window', 'DISM Pro preview probe')
+        $script:previewHwnd -ne [IntPtr]::Zero -and [UiaGateWin32]::IsWindowVisible($script:previewHwnd)
+    } 30000
+    if (-not $shown) { throw "the preview probe showed no window in 30 s ($(if ($proc.HasExited) { "exited with code $($proc.ExitCode)" } else { 'still running' }))" }
+    @{ Process = $proc; Window = @{ Hwnd = $script:previewHwnd; Root = $ae::FromHandle($script:previewHwnd) } }
+}
+# Closes the probe `$Run` started.
+function Stop-PreviewProbe($Run) {
+    if ($null -eq $Run -or $Run.Process.HasExited) { return }
+    [void][UiaGateWin32]::PostMessageW($Run.Window.Hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) # WM_CLOSE
+    if (-not $Run.Process.WaitForExit(5000)) { $Run.Process.Kill() }
+}
+# The approvals recorded in `$Record`, a line each.
+function Get-Approvals([string] $Record) { if (Test-Path $Record) { @(Get-Content $Record | Where-Object { $_ }) } else { @() } }
+# Opens the drawer from the focused opener and returns its pane, with the open's time.
+function Open-Preview($Window) {
+    $null = Focus-Opener $Window
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Send-Key 0x0D
+    $found = Wait-Until { $script:previewPane = Find-First $Window.Root $types::Group 'Review changes'; $null -ne $script:previewPane } 5000
+    if (-not $found) { throw 'no Group "Review changes" in 5 s' }
+    @{ Pane = $script:previewPane; Ms = $sw.Elapsed.TotalMilliseconds }
+}
+function Test-OpenerFocused($Window) {
+    Wait-Until {
+        $back = Find-First $Window.Root $types::Button 'Review changes'
+        $null -ne $back -and $back.Current.HasKeyboardFocus
+    } 2000
+}
+
+$lines = @("Preview drawer on the preview probe at $Size (the checks are gates; the times are advisory: U3 50 ms, U32 100 ms)")
+$checks = [ordered]@{}
+$run = $null
+$record = Join-Path $Out 'preview-approvals.txt'
+try {
+    if (-not (Test-Path $previewExe)) { throw "missing $previewExe (docker compose run --rm t3-tools builds it)" }
+    # 100,000 changes: the typed count.
+    $run = Start-PreviewProbe 100000 $record
+    $w = $run.Window
+    $open = Open-Preview $w
+    $lines += 'open at 100,000 changes: {0} (Enter to the pane in UIA)' -f (Format-Ms $open.Ms 50)
+    $checks['Enter on Review changes opens the Group "Review changes"'] = $true
+    $tab = Find-First $open.Pane $types::TabItem 'All changes (100000)'
+    if ($null -eq $tab) { throw 'no TabItem "All changes (100000)"' }
+    Select-Item $tab
+    $grid = $null
+    $checks['Select(All changes) shows a DataGrid'] = Wait-Until { $script:grid = Find-First $w.Root $types::DataGrid 'All changes (100000)'; $null -ne $script:grid } 2000
+    if ($null -eq $grid) { throw 'no DataGrid "All changes (100000)" in 2 s' }
+    $gp = Get-Pattern $grid ([Windows.Automation.GridPattern]::Pattern)
+    $checks['its GridPattern says 100,000 rows'] = $gp.Current.RowCount -eq 100000
+    $last = Get-Or-Null { $gp.GetItem(99999, 1) }
+    $checks['GetItem(99999, 1) returns the last row''s Object'] = $null -ne $last -and $last.Current.Name -ne ''
+    $edit = Find-Elements $w.Root $types::Edit '' | Where-Object { $_.Current.Name -ne 'Filter changes' } | Select-Object -First 1
+    $apply = Find-First $w.Root $types::Button 'Apply 100000 changes'
+    if ($null -eq $edit -or $null -eq $apply) { throw 'no typed field or "Apply 100000 changes"' }
+    $value = Get-Pattern $edit ([Windows.Automation.ValuePattern]::Pattern)
+    $value.SetValue('99999')
+    Start-Sleep -Milliseconds 300
+    $checks['"99999" leaves Apply disabled'] = -not $apply.Current.IsEnabled
+    $value.SetValue('100,000')
+    $checks['"100,000" enables it'] = Wait-Until { $apply.Current.IsEnabled } 2000
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    (Get-Pattern $apply ([Windows.Automation.InvokePattern]::Pattern)).Invoke()
+    $closed = Wait-Until { (Find-Elements $w.Root $types::Group 'Review changes').Count -eq 0 } 3000
+    $lines += 'Invoke(Apply) to the drawer closed: {0}' -f (Format-Ms $sw.Elapsed.TotalMilliseconds 100)
+    $checks['Invoke records TypedCount 100000 and closes the drawer'] = $closed -and ((Get-Approvals $record) -join ';') -eq 'TypedCount 100000'
+    $checks['focus goes back to Review changes'] = Test-OpenerFocused $w
+    Stop-PreviewProbe $run
+    $run = $null
+
+    # 50 changes: a hold.
+    $run = Start-PreviewProbe 50 $record
+    $w = $run.Window
+    $open = Open-Preview $w
+    $hold = Find-First $open.Pane $types::Button 'Hold to apply'
+    if ($null -eq $hold) { throw 'no Button "Hold to apply"' }
+    (Get-Pattern $hold ([Windows.Automation.InvokePattern]::Pattern)).Invoke()
+    $checks['Invoke(Hold to apply) shows an Edit and records nothing'] = (Wait-Until { (Find-Elements $open.Pane $types::Edit '').Count -ge 1 } 2000) -and (Get-Approvals $record).Count -eq 0
+    Send-Key 0x1B
+    $checks['Esc closes it'] = Wait-Until { (Find-Elements $w.Root $types::Group 'Review changes').Count -eq 0 } 2000
+    $checks['and focus goes back to Review changes'] = Test-OpenerFocused $w
+    $open = Open-Preview $w
+    $hold = Find-First $open.Pane $types::Button 'Hold to apply'
+    [void][GlassGateWin32]::Activate($w.Hwnd)
+    $hold.SetFocus()
+    $focused = Wait-Until { $hold.Current.HasKeyboardFocus } 2000
+    [void][ControlsGateWin32]::Key(0x0D, $true)
+    Start-Sleep -Milliseconds 500
+    [void][ControlsGateWin32]::Key(0x0D, $false)
+    Start-Sleep -Milliseconds 300
+    $checks['Enter held 0.5 s on the hold records nothing'] = $focused -and (Get-Approvals $record).Count -eq 0
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    [void][ControlsGateWin32]::Key(0x0D, $true)
+    $applied = Wait-Until { (Get-Approvals $record).Count -ge 1 } 4000
+    $ms = $sw.Elapsed.TotalMilliseconds
+    [void][ControlsGateWin32]::Key(0x0D, $false)
+    $lines += if ($applied) { 'Enter held: recorded {0:N0} ms after the press' -f $ms } else { 'Enter held 4 s: nothing recorded' }
+    $checks['held on, it records Hold, not before 1,500 ms'] = $applied -and $ms -ge 1500 -and ((Get-Approvals $record) -join ';') -eq 'Hold'
+} catch {
+    $lines += "preview FAILED: $($_.Exception.Message)"
+    $checks['client'] = $false
+} finally {
+    Stop-PreviewProbe $run
+}
+foreach ($k in $checks.Keys) { $lines += '{0,-58} {1}' -f $k, (Format-Verdict $checks[$k]) }
+$ok = $checks.Count -gt 0 -and -not ($checks.Values -contains $false)
+Publish 'Preview drawer' $lines $ok
 if (-not $ok) { $failed++ }
 
 # Composites: picker dialog (TD-0009 A3.5 (12), A3.9, slice 6e) ------------------------------------

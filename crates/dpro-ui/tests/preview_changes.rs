@@ -29,7 +29,6 @@ fn changes(n: u32) -> Run {
 }
 
 #[test]
-#[ignore = "slice 3.3c part 2: lands with the code"]
 fn nothing_per_change_until_all_changes_opens() {
     let mut run = Run::opened(plan(2_000));
     let vm = run.model.vm.as_ref().expect("open");
@@ -42,7 +41,6 @@ fn nothing_per_change_until_all_changes_opens() {
 }
 
 #[test]
-#[ignore = "slice 3.3c part 2: lands with the code"]
 fn a_client_sees_every_change_as_a_row() {
     let mut run = Run::accessible(preview_page::Model::opened(plan(100_000)));
     tab(&mut run, PreviewTab::Changes);
@@ -54,7 +52,6 @@ fn a_client_sees_every_change_as_a_row() {
 }
 
 #[test]
-#[ignore = "slice 3.3c part 2: lands with the code"]
 fn a_header_sorts_and_again_the_other_way() {
     let mut run = changes(2_000);
     run.step(Step::Update(Msg::Preview(PreviewMsg::ChangesSort(
@@ -74,13 +71,12 @@ fn a_header_sorts_and_again_the_other_way() {
 }
 
 #[test]
-#[ignore = "slice 3.3c part 2: lands with the code"]
 fn the_filter_narrows_the_rows_and_says_when_none_match() {
     let mut run = changes(2_000);
     let field = run.part(FILTER).expect("filter");
     run.ui.set_focus(Some(field));
     run.frame();
-    for c in "cache-1".chars() {
+    for c in "cache-b".chars() {
         run.step(Step::Input(Input::Char(c)));
     }
     let shown = {

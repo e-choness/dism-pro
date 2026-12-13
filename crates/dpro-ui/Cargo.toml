@@ -67,5 +67,10 @@ name = "drawer"
 [[example]]
 name = "picker"
 
+# TD-0009 A6.9's G1 Preview drawer check: slice 3.3c's Preview drawer over a fake engine in a real
+# window, driven by `.github/scripts/ui-gates.ps1` through UI Automation and the keyboard.
+[[example]]
+name = "preview"
+
 [lints]
 workspace = true

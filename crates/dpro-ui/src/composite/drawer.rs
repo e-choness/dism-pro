@@ -182,6 +182,21 @@ impl<M: Clone> Cx<'_, M> {
         })
     }
 
+    /// A [drawer](Self::drawer) whose body doesn't scroll but fills the space between the header
+    /// and the footer: for a body that scrolls itself, a table (A6's All changes), which a scroll
+    /// viewport would give its whole height and so build every row.
+    pub fn drawer_filled(
+        &mut self,
+        key: Key,
+        d: &DrawerFrame<'_, M>,
+        body: impl FnOnce(&mut Cx<'_, M>),
+    ) -> NodeId {
+        self.drawer_with(key, d, Body::Fill, |cx| {
+            body(cx);
+            NIL
+        })
+    }
+
     /// A drawer whose body is laid out as `kind` says. `body` builds it and returns the node
     /// opening focuses, or [`NIL`] for the body's first control (else Close).
     pub(super) fn drawer_with(

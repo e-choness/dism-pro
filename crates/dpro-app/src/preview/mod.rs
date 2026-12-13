@@ -269,6 +269,13 @@ impl PreviewVm {
             PreviewMsg::Tab(tab) => {
                 if self.tab != tab {
                     self.tab = tab;
+                    if tab == PreviewTab::Changes
+                        && self.changes.is_none()
+                        && let Some(plan) = &self.plan
+                    {
+                        let rows = u32::try_from(plan.plan.0.changes().len()).unwrap_or(u32::MAX);
+                        self.changes = Some(Box::new(TableModel::new(rows)));
+                    }
                     self.rev.bump();
                 }
             }
@@ -316,13 +323,99 @@ impl PreviewVm {
                     fx.push(PreviewEffect::CopyText(cli.text.clone()));
                 }
             }
-            // MEASURE (slice 3.3c part 2): All changes lands with the code.
-            PreviewMsg::ChangesCurrent(_)
+            m @ (PreviewMsg::ChangesCurrent(_)
             | PreviewMsg::ChangesSort(_)
             | PreviewMsg::ChangesFilter { .. }
             | PreviewMsg::ChangesSorted(_)
-            | PreviewMsg::ChangesFiltered(_) => {}
+            | PreviewMsg::ChangesFiltered(_)) => self.all_changes(m, fx),
         }
+    }
+
+    /// All changes' messages: its current row, a header's sort, the filter's edits, and the
+    /// host's results.
+    fn all_changes(&mut self, msg: PreviewMsg, fx: &mut Vec<PreviewEffect>) {
+        match msg {
+            PreviewMsg::ChangesCurrent(at) => {
+                if let Some(t) = &mut self.changes
+                    && t.current_view() != Some(at)
+                {
+                    t.set_current(at);
+                    self.rev.bump();
+                }
+            }
+            PreviewMsg::ChangesSort(col) => self.sort(col, fx),
+            PreviewMsg::ChangesFilter { start, end, insert } => {
+                if edit_text(&mut self.filter, start, end, &insert) {
+                    self.refilter(fx);
+                }
+            }
+            PreviewMsg::ChangesSorted(s) => {
+                let done = self.changes.as_mut().is_some_and(|t| {
+                    let Sorted {
+                        generation,
+                        by,
+                        rows,
+                    } = *s;
+                    t.finish_sort(generation, by, rows)
+                });
+                self.bump_if(done);
+            }
+            PreviewMsg::ChangesFiltered(f) => {
+                let done = self.changes.as_mut().is_some_and(|t| {
+                    let Filtered {
+                        generation,
+                        query,
+                        rows,
+                    } = *f;
+                    t.finish_filter(generation, query, rows)
+                });
+                self.bump_if(done);
+            }
+            _ => {}
+        }
+    }
+
+    /// A new revision if `changed`.
+    fn bump_if(&mut self, changed: bool) {
+        if changed {
+            self.rev.bump();
+        }
+    }
+
+    /// All changes sorted by `col`: ascending, or the other way when it's sorted by `col` already.
+    fn sort(&mut self, col: ColumnId, fx: &mut Vec<PreviewEffect>) {
+        let (Some(t), Some(plan)) = (&mut self.changes, &self.plan) else {
+            return;
+        };
+        let order = match t.sort() {
+            Some((c, Order::Ascending)) if c == col => Order::Descending,
+            _ => Order::Ascending,
+        };
+        let generation = t.begin_sort();
+        fx.push(PreviewEffect::SortChanges {
+            generation,
+            by: (col, order),
+            plan: plan.plan.clone(),
+        });
+    }
+
+    /// All changes filtered by the filter's text; an empty one shows every row.
+    fn refilter(&mut self, fx: &mut Vec<PreviewEffect>) {
+        let (Some(t), Some(plan)) = (&mut self.changes, &self.plan) else {
+            return;
+        };
+        let query = Query::new(&self.filter);
+        let generation = t.begin_filter();
+        if query.is_empty() {
+            t.finish_filter(generation, query, Vec::new());
+        } else {
+            fx.push(PreviewEffect::FilterChanges {
+                generation,
+                query,
+                plan: plan.plan.clone(),
+            });
+        }
+        self.rev.bump();
     }
 
     /// A new request for the current op: back to Planning on the Summary tab.
@@ -331,6 +424,8 @@ impl PreviewVm {
         self.state = PreviewState::Planning;
         self.plan = None;
         self.model = None;
+        self.changes = None;
+        self.filter.clear();
         self.tab = PreviewTab::Summary;
         self.confirm = ConfirmUi::new(Confirmation::Click);
         self.rev.bump();
@@ -581,4 +676,24 @@ impl PreviewVm {
             && self.model.is_some()
             && (!self.confirm.typing() || self.confirm.matches(plan.plan.0.summary().changes))
     }
+}
+
+/// The longest filter, in bytes: longer edits are refused.
+const FILTER_MAX: usize = 256;
+
+/// Replaces bytes `start..end` of `text` with `insert`, if both ends are character boundaries
+/// and the result stays within [`FILTER_MAX`]; returns whether it changed.
+fn edit_text(text: &mut String, start: u32, end: u32, insert: &str) -> bool {
+    let (start, end) = (start as usize, end as usize);
+    if start > end
+        || end > text.len()
+        || !text.is_char_boundary(start)
+        || !text.is_char_boundary(end)
+        || text.len() - (end - start) + insert.len() > FILTER_MAX
+        || (start == end && insert.is_empty())
+    {
+        return false;
+    }
+    text.replace_range(start..end, insert);
+    true
 }

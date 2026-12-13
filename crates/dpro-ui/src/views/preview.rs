@@ -11,13 +11,17 @@
 
 use dpro_app::{
     app::Msg,
-    preview::{ActionLabels, PreviewMsg, PreviewState, PreviewTab, PreviewVm},
+    preview::{
+        ActionLabels, PlanRows, PreviewMsg, PreviewState, PreviewTab, PreviewVm,
+        rows::{COL_ACTION, COL_SIZE, COL_SUBJECT, COL_UNDO},
+    },
+    table::{Cell as AppCell, RowSource},
 };
 use dpro_core::plan::Confirmation;
 
 use crate::{
-    Align, Column, ColumnId, Cx, Element, Insets, Key, Look, Row, RowKey, RowLines, Style, Table,
-    TableEvent, TextEdit, TextStyle, Tone, Track,
+    Align, Column, ColumnId, Cx, Element, Insets, Key, Look, Order, Row, RowKey, RowLines, Style,
+    Table, TableEvent, TextEdit, TextStyle, Tone, Track,
     composite::{
         BadgeSpec, BadgeTone, Callout, DrawerFooter, DrawerFrame, DrawerPrimary, FooterLead,
     },
@@ -53,6 +57,8 @@ pub const ERROR_ACTION: Key = Key::name("preview.error.action");
 pub const FILTER: Key = Key::name("preview.filter");
 /// All changes' table.
 pub const CHANGES: Key = Key::name("preview.changes");
+/// All changes' line when the filter matches nothing.
+pub const FILTER_NONE: Key = Key::name("preview.filter.none");
 /// "Confirm by typing instead", before Cancel.
 pub const TYPE_INSTEAD: Key = Key::name("preview.type-instead");
 /// The typed confirmation's field.
@@ -260,7 +266,11 @@ pub fn view(vm: &PreviewVm, text: &PreviewText, sheet: bool, cx: &mut Cx<'_, Msg
         sheet,
         region: &text.region,
     };
-    cx.drawer(PREVIEW, &frame, |cx| body(vm, text, cx));
+    if vm.tab() == PreviewTab::Changes && vm.changes().is_some() {
+        cx.drawer_filled(PREVIEW, &frame, |cx| body(vm, text, cx));
+    } else {
+        cx.drawer(PREVIEW, &frame, |cx| body(vm, text, cx));
+    }
 }
 
 fn body(vm: &PreviewVm, text: &PreviewText, cx: &mut Cx<'_, Msg>) {
@@ -321,6 +331,8 @@ fn body(vm: &PreviewVm, text: &PreviewText, cx: &mut Cx<'_, Msg>) {
     });
     if tab == PreviewTab::Summary {
         summary(text, cx);
+    } else {
+        all_changes(vm, text, cx);
     }
 }
 
@@ -433,3 +445,111 @@ const PROSE: TextStyle = TextStyle {
     mono: false,
     wrap: true,
 };
+
+fn filter_edit(edit: TextEdit) -> Msg {
+    let insert = match edit.insert {
+        Insert::Nothing => String::new(),
+        Insert::Char(c) => c.to_string(),
+        Insert::Text(t) => t.into(),
+    };
+    msg(PreviewMsg::ChangesFilter {
+        start: edit.start,
+        end: edit.end,
+        insert,
+    })
+}
+
+fn changes_event(event: TableEvent) -> Msg {
+    match event {
+        TableEvent::Current(at) | TableEvent::Activate(at) => msg(PreviewMsg::ChangesCurrent(at)),
+        TableEvent::Sort(col) => msg(PreviewMsg::ChangesSort(col)),
+        _ => Msg::Ignored,
+    }
+}
+
+/// All changes' columns, headed by `h`: Action, Object (monospace, the one that grows), Size and Undo.
+fn change_columns(h: &[String; 4]) -> [Column<'_>; 4] {
+    fn column(id: ColumnId, header: &str, width: f32, align: Align, mono: bool) -> Column<'_> {
+        Column {
+            id,
+            header,
+            width: Track::Fixed(width),
+            min: width,
+            align,
+            mono,
+            sort: Some(Order::Ascending),
+            hideable: false,
+        }
+    }
+    let mut subject = column(COL_SUBJECT, &h[1], drawer::GROUP_MIN, Align::Start, true);
+    subject.width = Track::Share(1.0);
+    [
+        column(COL_ACTION, &h[0], drawer::ACTION_W, Align::Start, false),
+        subject,
+        column(COL_SIZE, &h[2], drawer::SIZE_W, Align::End, false),
+        column(COL_UNDO, &h[3], drawer::UNDO_W, Align::Start, false),
+    ]
+}
+
+/// All changes: the filter, then A2's table over every change, its object read from the plan's
+/// strings as each row is built.
+fn all_changes(vm: &PreviewVm, text: &PreviewText, cx: &mut Cx<'_, Msg>) {
+    let (Some(t), Some(plan)) = (vm.changes(), vm.plan()) else {
+        return;
+    };
+    cx.add(
+        Element::field(FILTER, vm.filter(), filter_edit)
+            .name(&text.filter)
+            .placeholder(&text.filter)
+            .style(Style {
+                min: crate::Size {
+                    w: 0.0,
+                    h: drawer::BUTTON_H,
+                },
+                ..Style::default()
+            }),
+    );
+    if !text.filter_none.is_empty() {
+        cx.add(Element::text(FILTER_NONE, &text.filter_none).text_style(PROSE));
+    }
+    let columns = change_columns(&text.change_columns);
+    let view = t.view();
+    let table = Table {
+        rows: u32::try_from(view.len()).unwrap_or(u32::MAX),
+        lines: RowLines::One,
+        groups: &[],
+        columns: &columns,
+        widths: &[],
+        hidden: &[],
+        sorted: t.sort(),
+        sort_status: [&text.sort_status[0], &text.sort_status[1]],
+        checks: None,
+        current: t.current_view(),
+        status: None,
+        context: false,
+        on: changes_event,
+    };
+    let rows = PlanRows::new(&plan.plan.0, &text.labels);
+    cx.table(
+        Element::table(CHANGES).name(&text.tabs[1]).style(Style {
+            grow: 1.0,
+            ..Style::default()
+        }),
+        &table,
+        |at, cells| {
+            let row = view.get(at as usize).copied().unwrap_or(at);
+            for col in [COL_ACTION, COL_SUBJECT, COL_SIZE, COL_UNDO] {
+                match rows.cell(row, col) {
+                    AppCell::Text(s) | AppCell::Mono(s) => cells.push(s),
+                    AppCell::Size(b) => cells.size(b),
+                    _ => cells.push(""),
+                }
+            }
+            Row {
+                key: rows.key(row),
+                check: None,
+                locked: "",
+            }
+        },
+    );
+}

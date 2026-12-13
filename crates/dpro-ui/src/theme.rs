@@ -898,6 +898,8 @@ pub mod tokens {
         pub const UNDO_W: f32 = 132.0;
         /// The typed confirmation's field: its width before Cancel, on the footer's first line.
         pub const TYPED_W: f32 = 160.0;
+        /// All changes' Action column.
+        pub const ACTION_W: f32 = 132.0;
     }
 
     /// Slides (A3.5 addition 11).
